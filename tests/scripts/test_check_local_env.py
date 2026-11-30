@@ -14,6 +14,7 @@ SHELL_VARS = (
     "SUPABASE_SERVICE_ROLE_KEY",
     "DISCORD_TOKEN",
     "OPENAI_API_KEY",
+    "AI_API_KEY",
     "TRANSPORTATION_CHANNEL_ID",
 )
 
@@ -88,8 +89,33 @@ def test_problems_reports_each_missing_secret(name, value):
 
 def test_problems_reports_unset_secret():
     env = valid_env()
+    del env["DISCORD_TOKEN"]
+    assert check_local_env.problems(env) == ["DISCORD_TOKEN is empty in .env"]
+
+
+def test_ai_key_alone_satisfies_the_preflight():
+    env = valid_env(AI_API_KEY="openrouter-key")
     del env["OPENAI_API_KEY"]
-    assert check_local_env.problems(env) == ["OPENAI_API_KEY is empty in .env"]
+    assert check_local_env.problems(env) == []
+
+
+def test_openai_key_alone_satisfies_the_preflight():
+    assert check_local_env.problems(valid_env()) == []
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_problems_reports_missing_ai_key_once(value):
+    env = valid_env(AI_API_KEY=value, OPENAI_API_KEY=value)
+    assert check_local_env.problems(env) == ["AI_API_KEY (or OPENAI_API_KEY) is empty in .env"]
+
+
+def test_ai_key_problem_keeps_its_place_in_the_secret_order():
+    env = valid_env(OPENAI_API_KEY="", DISCORD_TOKEN="", SUPABASE_SERVICE_ROLE_KEY="")
+    assert check_local_env.problems(env) == [
+        "DISCORD_TOKEN is empty in .env",
+        "AI_API_KEY (or OPENAI_API_KEY) is empty in .env",
+        "SUPABASE_SERVICE_ROLE_KEY is empty in .env",
+    ]
 
 
 @pytest.mark.parametrize("value", ["", "abc"])

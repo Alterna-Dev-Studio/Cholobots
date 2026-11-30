@@ -13,6 +13,11 @@ DIND = "ghcr.io/devcontainers/features/docker-in-docker:2.17.0"
 PASS_THROUGH_ENV = {
     "DISCORD_TOKEN",
     "OPENAI_API_KEY",
+    "AI_API_KEY",
+    "AI_BASE_URL",
+    "AI_MODEL",
+    "AI_RECEIPT_MODEL",
+    "AI_SUMMARY_MODEL",
     "TAIGA_API_URL",
     "TAIGA_USERNAME",
     "TAIGA_PASSWORD",
@@ -20,7 +25,14 @@ PASS_THROUGH_ENV = {
     "CHOLOBOTS_DEVCONTAINER",
     "SUPABASE",
 }
-SECRET_ENV = PASS_THROUGH_ENV - {"CHOLOBOTS_DEVCONTAINER", "SUPABASE"}
+SECRET_ENV = PASS_THROUGH_ENV - {
+    "CHOLOBOTS_DEVCONTAINER",
+    "SUPABASE",
+    "AI_BASE_URL",
+    "AI_MODEL",
+    "AI_RECEIPT_MODEL",
+    "AI_SUMMARY_MODEL",
+}
 
 
 @pytest.fixture(scope="module")

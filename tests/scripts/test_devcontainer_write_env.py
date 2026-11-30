@@ -90,6 +90,36 @@ def test_empty_passed_secret_keeps_existing_line_and_warns():
     assert "DISCORD_TOKEN=keepme" in out
 
 
+def test_passed_ai_key_is_merged_after_the_openai_key():
+    out = write_env.merge_env("", values({**PASSED, "AI_API_KEY": "or-key"}))
+    assert out.splitlines()[-2:] == ["OPENAI_API_KEY=openai-key", "AI_API_KEY=or-key"]
+
+
+def test_passed_ai_key_replaces_the_blank_example_line():
+    out = write_env.merge_env("AI_API_KEY=\n", values({**PASSED, "AI_API_KEY": "or-key"}))
+    assert "AI_API_KEY=or-key" in out
+    assert out.splitlines().count("AI_API_KEY=or-key") == 1
+    assert "AI_API_KEY=\n" not in out
+
+
+def test_one_warning_when_neither_ai_key_is_set():
+    status = write_env.parse_status_env(STATUS_TEXT)
+    managed, warnings = write_env.managed_values(status, {"DISCORD_TOKEN": "t"})
+    assert "AI_API_KEY" not in managed and "OPENAI_API_KEY" not in managed
+    ai = [w for w in warnings if "AI_API_KEY" in w]
+    assert ai == [
+        "warning: neither AI_API_KEY nor OPENAI_API_KEY is set in the container "
+        "(export one on the host); keeping the .env values"
+    ]
+
+
+def test_no_ai_warning_when_only_ai_key_is_set():
+    status = write_env.parse_status_env(STATUS_TEXT)
+    managed, warnings = write_env.managed_values(status, {"DISCORD_TOKEN": "t", "AI_API_KEY": "or-key"})
+    assert managed["AI_API_KEY"] == "or-key"
+    assert warnings == []
+
+
 def test_never_writes_pipeline_credentials():
     environ = {**PASSED, "TAIGA_PASSWORD": "pw", "GH_TOKEN": "ghp", "CHOLOBOTS_DEVCONTAINER": "1", "SUPABASE": "supabase"}
     out = write_env.merge_env("", values(environ))
@@ -113,7 +143,7 @@ def test_duplicate_managed_key_lines_collapse_to_one():
 
 
 def run_main(monkeypatch, path, stdin_text, environ):
-    for name in ("DISCORD_TOKEN", "OPENAI_API_KEY"):
+    for name in ("DISCORD_TOKEN", "OPENAI_API_KEY", "AI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     for name, value in environ.items():
         monkeypatch.setenv(name, value)

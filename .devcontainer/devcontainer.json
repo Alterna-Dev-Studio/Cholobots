@@ -12,6 +12,11 @@
   "containerEnv": {
     "DISCORD_TOKEN": "${localEnv:CHOLOBOTS_TEST_DISCORD_TOKEN}",
     "OPENAI_API_KEY": "${localEnv:OPENAI_API_KEY}",
+    "AI_API_KEY": "${localEnv:AI_API_KEY}",
+    "AI_BASE_URL": "${localEnv:AI_BASE_URL}",
+    "AI_MODEL": "${localEnv:AI_MODEL}",
+    "AI_RECEIPT_MODEL": "${localEnv:AI_RECEIPT_MODEL}",
+    "AI_SUMMARY_MODEL": "${localEnv:AI_SUMMARY_MODEL}",
     "TAIGA_API_URL": "${localEnv:TAIGA_API_URL}",
     "TAIGA_USERNAME": "${localEnv:TAIGA_USERNAME}",
     "TAIGA_PASSWORD": "${localEnv:TAIGA_PASSWORD}",

@@ -9,7 +9,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
-REQUIRED_SECRETS = ("DISCORD_TOKEN", "OPENAI_API_KEY", "SUPABASE_SERVICE_ROLE_KEY")
+REQUIRED_SECRETS = ("DISCORD_TOKEN", "SUPABASE_SERVICE_ROLE_KEY")
+AI_KEY_PROBLEM = "AI_API_KEY (or OPENAI_API_KEY) is empty in .env"
 DEFAULT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 
 
@@ -44,8 +45,12 @@ def problems(env: Mapping[str, str]) -> list[str]:
             f"SUPABASE_URL is {shown}: make run only starts the bot against the local stack "
             "(make db-up, then make db-env)."
         )
-    for name in REQUIRED_SECRETS:
-        if not (env.get(name) or "").strip():
+    ai_key_set = any((env.get(name) or "").strip() for name in ("AI_API_KEY", "OPENAI_API_KEY"))
+    for name in ("DISCORD_TOKEN", "AI_API_KEY", "SUPABASE_SERVICE_ROLE_KEY"):
+        if name == "AI_API_KEY":
+            if not ai_key_set:
+                found.append(AI_KEY_PROBLEM)
+        elif not (env.get(name) or "").strip():
             found.append(f"{name} is empty in .env")
     channel = env.get("TRANSPORTATION_CHANNEL_ID")
     if channel is not None:

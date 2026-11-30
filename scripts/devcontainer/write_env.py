@@ -10,9 +10,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check_local_env import is_local_url  # noqa: E402
 
 COMMENT = "# Managed by .devcontainer/post-start.sh (scripts/devcontainer/write_env.py)"
-MANAGED_ORDER = ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "DISCORD_TOKEN", "OPENAI_API_KEY")
-PASSED_SECRETS = ("DISCORD_TOKEN", "OPENAI_API_KEY")
-HOST_VARIABLE = {"DISCORD_TOKEN": "CHOLOBOTS_TEST_DISCORD_TOKEN", "OPENAI_API_KEY": "OPENAI_API_KEY"}
+MANAGED_ORDER = ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "DISCORD_TOKEN", "OPENAI_API_KEY", "AI_API_KEY")
+PASSED_SECRETS = ("DISCORD_TOKEN", "OPENAI_API_KEY", "AI_API_KEY")
+AI_KEYS = ("OPENAI_API_KEY", "AI_API_KEY")
+HOST_VARIABLE = {
+    "DISCORD_TOKEN": "CHOLOBOTS_TEST_DISCORD_TOKEN",
+    "OPENAI_API_KEY": "OPENAI_API_KEY",
+    "AI_API_KEY": "AI_API_KEY",
+}
 
 
 def parse_status_env(text: str) -> dict[str, str]:
@@ -40,11 +45,16 @@ def managed_values(status: Mapping[str, str], environ: Mapping[str, str]) -> tup
         value = (environ.get(name) or "").strip()
         if value:
             managed[name] = value
-        else:
+        elif name not in AI_KEYS:
             warnings.append(
                 f"warning: {name} is not set in the container "
                 f"(export {HOST_VARIABLE[name]} on the host); keeping the .env value"
             )
+    if not any(name in managed for name in AI_KEYS):
+        warnings.append(
+            "warning: neither AI_API_KEY nor OPENAI_API_KEY is set in the container "
+            "(export one on the host); keeping the .env values"
+        )
     return managed, warnings
 
 
