@@ -539,10 +539,9 @@ class Orchestrator(HostRepoBaseMixin):
         Commits on any local branch that no remote-tracking ref contains go
         into a git bundle next to the clone (`<clone>-<UTC stamp>.bundle`,
         beside `<clone>.log`). Uncommitted changes to tracked files go into
-        `<clone>-<stamp>.uncommitted.patch` (best effort). Returns
-        (ok, saved_paths): ok is False when the commits could not be saved, so
-        the caller must keep the clone. Never raises: it runs from signal
-        cleanup too.
+        `<clone>-<stamp>.uncommitted.patch`. Returns (ok, saved_paths): ok is
+        False when either could not be saved, so the caller must keep the
+        clone. Never raises: it runs from signal cleanup too.
         """
         if not os.path.isdir(os.path.join(clone_path, ".git")):
             return True, []
@@ -550,19 +549,23 @@ class Orchestrator(HostRepoBaseMixin):
         saved = []
 
         status = self._git_in_clone(clone_path, "status", "--porcelain", "--untracked-files=no")
-        if status is not None and status.returncode == 0 and status.stdout.strip():
+        if status is None or status.returncode != 0:
+            log(f"WARNING: could not check {clone_path} for uncommitted changes")
+            return False, saved
+        if status.stdout.strip():
             patch_path = f"{clone_path}-{stamp}.uncommitted.patch"
             diff = self._git_in_clone(clone_path, "diff", "--binary", "HEAD")
-            if diff is not None and diff.returncode == 0:
-                try:
-                    with open(patch_path, "w") as f:
-                        f.write(diff.stdout)
-                    saved.append(patch_path)
-                    log(f"Saved uncommitted changes to tracked files of {clone_path} to {patch_path}")
-                except OSError as e:
-                    log(f"WARNING: could not write {patch_path}: {e}")
-            else:
+            if diff is None or diff.returncode != 0:
                 log(f"WARNING: could not diff the uncommitted changes in {clone_path}")
+                return False, saved
+            try:
+                with open(patch_path, "w") as f:
+                    f.write(diff.stdout)
+            except OSError as e:
+                log(f"WARNING: could not write {patch_path}: {e}")
+                return False, saved
+            saved.append(patch_path)
+            log(f"Saved uncommitted changes to tracked files of {clone_path} to {patch_path}")
 
         unpushed = self._git_in_clone(clone_path, "rev-list", "--branches", "--not", "--remotes")
         if unpushed is None or unpushed.returncode != 0:

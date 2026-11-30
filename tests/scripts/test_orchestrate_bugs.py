@@ -1813,6 +1813,27 @@ class TestTeardownSavesUnpushedWork:
         assert os.path.isdir(clone)
         assert orch.sm.get_bug(101)["cloneKept"] is True
 
+    def test_teardown_keeps_clone_when_the_patch_fails(self, tmp_path, monkeypatch):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = orch.sm.get_bug(101)["clonePath"]
+        _clone_with_commit(tmp_path, clone, commit=False)
+        (Path(clone) / "a.txt").write_text("half done\n")
+        calls = _fake_teardown(tmp_path)
+        real_git = orch._git_in_clone
+
+        def failing_diff(path, *args, timeout=30):
+            if args[0] == "diff":
+                return None
+            return real_git(path, *args, timeout=timeout)
+
+        monkeypatch.setattr(orch, "_git_in_clone", failing_diff)
+
+        orch._teardown(clone)
+
+        assert calls.read_text().split() == [clone, "--keep-clone"]
+        assert (Path(clone) / "a.txt").read_text() == "half done\n"
+        assert orch.sm.get_bug(101)["cloneKept"] is True
+
     def test_escalated_completion_saves_bundle(self, tmp_path, monkeypatch, capsys):
         orch = make_orch(tmp_path, [101], concurrency=1)
         clone = orch.sm.get_bug(101)["clonePath"]
