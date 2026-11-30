@@ -57,7 +57,7 @@ npx --yes @devcontainers/cli@0.89.0 exec --workspace-folder . python -m pytest t
 Host environment it reads (all optional for starting the container; the bot needs the first two):
 
 - `CHOLOBOTS_TEST_DISCORD_TOKEN`: the **test** application token from [docs/test-discord-server.md](docs/test-discord-server.md). It becomes `DISCORD_TOKEN` inside the container. Never use the production token.
-- `AI_API_KEY` (or `OPENAI_API_KEY`), `AI_BASE_URL`, `AI_MODEL`, `AI_RECEIPT_MODEL`, `AI_SUMMARY_MODEL`, `TAIGA_API_URL`, `TAIGA_USERNAME`, `TAIGA_PASSWORD`, `GH_TOKEN`.
+- `AI_API_KEY` (or `OPENAI_API_KEY`), `AI_BASE_URL`, `AI_MODEL`, `AI_RECEIPT_MODEL`, `AI_SUMMARY_MODEL`, `AI_SUMMARY_REASONING_EFFORT`, `TAIGA_API_URL`, `TAIGA_USERNAME`, `TAIGA_PASSWORD`, `GH_TOKEN`.
 
 What happens:
 
