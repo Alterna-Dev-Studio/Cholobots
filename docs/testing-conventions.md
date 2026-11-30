@@ -31,7 +31,7 @@ Importing the wrong thing has side effects:
   `config` and every bot module and builds the bot. **Never import it in a test**; read its source
   with `ast` instead (`tests/unit/test_cholobots_entrypoint.py`).
 - `config.py` runs `load_dotenv(override=True)`, so a developer's `.env` beats the test
-  environment, and it raises without `DISCORD_TOKEN`/`OPENAI_API_KEY`.
+  environment, and it raises without `DISCORD_TOKEN` and an AI key (`AI_API_KEY` or `OPENAI_API_KEY`).
 - `bots/chismebot.py`, `bots/guardabot.py` and `bots/crudobot.py` call `create_client` at import;
   `bots/vueltabot.py` does too when loaded.
 
@@ -123,7 +123,7 @@ The client is synchronous and every call is a builder chain ending in `.execute(
 ## Other rules
 
 - No network in unit tests: OpenAI calls are faked at `config.client` / the module's client
-  attribute; `urllib` calls to `DATA_SERVICE_URL` are patched.
+  attribute (the fakes expose only `chat.completions.create`, so a Responses or Files call fails); `urllib` calls to `DATA_SERVICE_URL` are patched.
 - SQLite (`db/database.py`) tests use a `tmp_path` database via `GUARDABOT_DB`.
 - Crudobot's JSON report files are written in the working directory: run those tests with
   `monkeypatch.chdir(tmp_path)`.

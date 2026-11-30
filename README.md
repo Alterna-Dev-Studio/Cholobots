@@ -27,7 +27,7 @@ From a fresh clone to the bot answering in your own test Discord server, against
 3. **Start the database.** `make db-up` (the first run pulls images and takes several minutes). It runs Postgres, Auth, Storage, the REST API and Studio in Docker: the API is at `http://127.0.0.1:54321` and Studio at `http://127.0.0.1:54323`. Edge Functions are off in `supabase/config.toml` because the repo has none. Then `make db-reset` rebuilds the database from the baseline schema in `supabase/migrations/` plus the fictitious seed data described under [Seed data](#seed-data).
 4. **Point `.env` at it.** `make db-env` prints a `SUPABASE_URL=` and a `SUPABASE_SERVICE_ROLE_KEY=` line; paste both into `.env`, replacing the lines already there. `.env` is loaded with `override=True`, so it silently wins over your shell: keep the hosted URL, the hosted service-role key and the production Discord token out of it. A wrong or empty value shows up as a `create_client` error when the process starts.
 5. **Discord.** Create your own test application, bot and server as [docs/test-discord-server.md](docs/test-discord-server.md) describes. Turn on the bot's **Message Content Intent** (without it no `!` command is seen) and put its token in `DISCORD_TOKEN`. Never the production token.
-6. **OpenAI.** Any non-empty `OPENAI_API_KEY` lets the bot start; receipt scanning and Chismebot summaries need a real key.
+6. **AI provider.** Any non-empty `AI_API_KEY` (or the legacy `OPENAI_API_KEY`) lets the bot start; receipt scanning and Chismebot summaries need a real key for OpenAI or an OpenAI-compatible provider. The default is OpenAI with `gpt-5-mini`. For OpenRouter set `AI_API_KEY=<openrouter key>`, `AI_BASE_URL=https://openrouter.ai/api/v1` and `AI_MODEL=openai/gpt-5-mini`; the receipt model must accept images, PDFs and JSON schema output. `.env.example` lists every `AI_*` setting.
 7. **Run.** `make run`. It first checks `.env` and refuses to start, listing each problem, when `SUPABASE_URL` is not the local stack, a required secret is empty, or `TRANSPORTATION_CHANNEL_ID` is not a whole number. The console then shows `✅ Logged in as <your test bot>`. In the test server, `!cholobots` answers with the persona overview, and `!cshow Olive` shows a seeded contact card.
 8. **Day to day.** `make check` (compile, `ruff` and the tests) before you push, `make test-integration` for the integration tests against the local stack, `make db-down` when you are done. Every pull request runs the same checks in GitHub Actions: `checks` (what `make check` runs) and `integration` (what `make test-integration` runs, on a throwaway local stack).
 
@@ -35,7 +35,7 @@ From a fresh clone to the bot answering in your own test Discord server, against
 
 Two local quirks: your test accounts are not in the bot's hardcoded user map, so Metichebot files them under Heaven's daily tasks (harmless locally, and the seed relies on it, see [Seed data](#seed-data)), and once `!mtoday` is set up in a channel, any message there that does not start with `!` becomes a time block.
 
-Required variables: `DISCORD_TOKEN`, `OPENAI_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`. The full list, including optional variables and which ones crash the process at import, is in [CLAUDE.md](CLAUDE.md).
+Required variables: `DISCORD_TOKEN`, `AI_API_KEY` (or `OPENAI_API_KEY`), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`. The full list, including optional variables and which ones crash the process at import, is in [CLAUDE.md](CLAUDE.md).
 
 **Without make.** The raw commands work too: `uv sync --locked && .venv/bin/pre-commit install`, `npx --yes supabase@2.121.0 start` / `db reset` / `status -o env` / `stop`, and the static checks `.venv/bin/python -m py_compile cholobots.py config.py db/database.py bots/*.py` `.venv/bin/ruff check .` and `uv run --frozen ty check` (or activate the environment first with `. .venv/bin/activate`). `.venv/bin/python cholobots.py` skips the local-stack check that `make run` does, so double-check `.env` first.
 
@@ -57,12 +57,12 @@ npx --yes @devcontainers/cli@0.89.0 exec --workspace-folder . python -m pytest t
 Host environment it reads (all optional for starting the container; the bot needs the first two):
 
 - `CHOLOBOTS_TEST_DISCORD_TOKEN`: the **test** application token from [docs/test-discord-server.md](docs/test-discord-server.md). It becomes `DISCORD_TOKEN` inside the container. Never use the production token.
-- `OPENAI_API_KEY`, `TAIGA_API_URL`, `TAIGA_USERNAME`, `TAIGA_PASSWORD`, `GH_TOKEN`.
+- `AI_API_KEY` (or `OPENAI_API_KEY`), `AI_BASE_URL`, `AI_MODEL`, `AI_RECEIPT_MODEL`, `AI_SUMMARY_MODEL`, `TAIGA_API_URL`, `TAIGA_USERNAME`, `TAIGA_PASSWORD`, `GH_TOKEN`.
 
 What happens:
 
 - **Create (once).** `post-create.sh` builds `.venv`, a Docker volume separate from any `.venv` on the host, and runs `uv sync --locked` into it (installing the pinned uv first on a base-only image that lacks it).
-- **Every start.** `post-start.sh` waits for the Docker daemon, runs `supabase start`, then **`supabase db reset`: fresh migrations and seed data on every container start, so stop the bot first and expect local edits to the data to be gone.** It then runs `scripts/devcontainer/write_env.py`, which sets `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to the in-container stack and `DISCORD_TOKEN` and `OPENAI_API_KEY` to the passed values, and leaves every other `.env` line alone. `.env` is the same file as in the host checkout. The script never starts the bot.
+- **Every start.** `post-start.sh` waits for the Docker daemon, runs `supabase start`, then **`supabase db reset`: fresh migrations and seed data on every container start, so stop the bot first and expect local edits to the data to be gone.** It then runs `scripts/devcontainer/write_env.py`, which sets `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to the in-container stack and `DISCORD_TOKEN` and `AI_API_KEY`/`OPENAI_API_KEY` to the passed values (whichever are set), and leaves every other `.env` line alone. `.env` is the same file as in the host checkout. The script never starts the bot.
 - **Slow or odd hosts.** On a host kernel with nftables only, `post-start.sh` switches `iptables` and `ip6tables` to the nft backend and restarts `dockerd`. After a container restart the stack needs a moment to become healthy, so `supabase start` and `db reset` are retried. Tunables, set on the host or in the container: `DOCKER_WAIT_LIMIT` (seconds to wait for dockerd, default 60), `SUPABASE_RETRY_ATTEMPTS` (default 30) and `SUPABASE_RETRY_DELAY` (seconds, default 2).
 - **Ports.** VS Code forwards 54321 (API) and 54323 (Studio); the headless CLI forwards nothing.
 - **Memory.** About 1 GB per container for the Supabase stack. `post-start.sh` skips `imgproxy`, `logflare`, `vector` and `mailpit`; set `SUPABASE_START_EXCLUDE=studio,imgproxy,...` to trim more, or `SUPABASE_START_EXCLUDE=` (empty) to start everything.
@@ -175,7 +175,7 @@ Access, the branch and pull-request flow, database changes, the command checklis
 - `cholobots.py` — the single `discord.py` bot; registers every persona and the attachment gate
 - `bots/` — one module per persona
 - `db/database.py` — legacy SQLite helpers plus the Supabase `metiche_weekly` accessors
-- `config.py` — env loading and the shared OpenAI client
+- `config.py` — env loading and the AI settings and the shared OpenAI-compatible client
 - `mobile/` — static dashboards, published to GitHub Pages by `.github/workflows/pages.yml`. For a page's full history use `git log -- mobile/<file> <file>` (commits before the subtree import use the old path).
 - `supabase/` — Supabase CLI project: `config.toml` for the local stack and `migrations/`, the database schema of record, starting from a baseline dumped from the hosted project
 - `Makefile` — setup, local stack, run, check and test targets (`make help`)
