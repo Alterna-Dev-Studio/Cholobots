@@ -99,7 +99,7 @@ def test_env_example_explains_every_variable(key):
     assert not KEY_LINE.match(preceding), f"{key} is preceded by another key line"
 
 
-@pytest.mark.parametrize("key", ["DISCORD_TOKEN", "OPENAI_API_KEY", "SUPABASE_SERVICE_ROLE_KEY"])
+@pytest.mark.parametrize("key", ["DISCORD_TOKEN", "AI_API_KEY", "SUPABASE_SERVICE_ROLE_KEY"])
 def test_env_example_leaves_secrets_empty(key):
     value, commented, _ = example_entries()[key]
     assert not commented
@@ -113,7 +113,18 @@ def test_env_example_transportation_channel_id_is_an_integer():
 
 
 @pytest.mark.parametrize(
-    "key", ["DANIEL_MORNING_AUDIO_URL", "CRUDOBOT_RECEIPT_MODEL", "SUPABASE_KEY"]
+    "key",
+    [
+        "DANIEL_MORNING_AUDIO_URL",
+        "CRUDOBOT_RECEIPT_MODEL",
+        "SUPABASE_KEY",
+        "OPENAI_API_KEY",
+        "AI_BASE_URL",
+        "AI_MODEL",
+        "AI_RECEIPT_MODEL",
+        "AI_SUMMARY_MODEL",
+        "AI_SUMMARY_REASONING_EFFORT",
+    ],
 )
 def test_env_example_keeps_code_defaults_commented_out(key):
     _value, commented, _ = example_entries()[key]

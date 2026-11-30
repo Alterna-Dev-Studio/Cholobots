@@ -49,3 +49,37 @@ def crudobot(monkeypatch):
     for name in set(sys.modules) - before:
         if _is_project_module(name):
             del sys.modules[name]
+
+
+AI_ENV_NAMES = (
+    "AI_API_KEY",
+    "OPENAI_API_KEY",
+    "AI_BASE_URL",
+    "AI_MODEL",
+    "AI_RECEIPT_MODEL",
+    "CRUDOBOT_RECEIPT_MODEL",
+    "AI_SUMMARY_MODEL",
+    "AI_SUMMARY_REASONING_EFFORT",
+)
+
+
+@pytest.fixture
+def config_module(monkeypatch):
+    """Returns a loader that imports config under a clean AI environment; extra setenv calls go before it."""
+    import dotenv
+
+    for name in AI_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DISCORD_TOKEN", "unit-dummy")
+    monkeypatch.setenv("AI_API_KEY", "unit-dummy")
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
+
+    before = set(sys.modules)
+
+    def load():
+        return importlib.import_module("config")
+
+    yield load
+    for name in set(sys.modules) - before:
+        if _is_project_module(name):
+            del sys.modules[name]
