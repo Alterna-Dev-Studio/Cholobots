@@ -13,6 +13,8 @@ PROJECT_PACKAGES = ("config", "bots", "db")
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests.ai_env import use_default_ai_env  # noqa: E402
+
 
 class _NoSupabase:
     """Stands in for the client crudobot builds at import; any query is a bug in a unit test."""
@@ -35,7 +37,7 @@ def crudobot(monkeypatch):
     import supabase
 
     monkeypatch.setenv("DISCORD_TOKEN", "unit-dummy")
-    monkeypatch.setenv("OPENAI_API_KEY", "unit-dummy")
+    use_default_ai_env(monkeypatch, "unit-dummy")
     monkeypatch.setenv("SUPABASE_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "unit-dummy")
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
@@ -51,27 +53,13 @@ def crudobot(monkeypatch):
             del sys.modules[name]
 
 
-AI_ENV_NAMES = (
-    "AI_API_KEY",
-    "OPENAI_API_KEY",
-    "AI_BASE_URL",
-    "AI_MODEL",
-    "AI_RECEIPT_MODEL",
-    "CRUDOBOT_RECEIPT_MODEL",
-    "AI_SUMMARY_MODEL",
-    "AI_SUMMARY_REASONING_EFFORT",
-)
-
-
 @pytest.fixture
 def config_module(monkeypatch):
     """Returns a loader that imports config under a clean AI environment; extra setenv calls go before it."""
     import dotenv
 
-    for name in AI_ENV_NAMES:
-        monkeypatch.delenv(name, raising=False)
+    use_default_ai_env(monkeypatch, "unit-dummy")
     monkeypatch.setenv("DISCORD_TOKEN", "unit-dummy")
-    monkeypatch.setenv("AI_API_KEY", "unit-dummy")
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
 
     before = set(sys.modules)

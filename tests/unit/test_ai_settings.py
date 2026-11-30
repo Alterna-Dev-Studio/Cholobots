@@ -1,8 +1,14 @@
 # ABOUTME: Pins how config.py resolves the AI provider settings from the AI_* variables and the legacy OpenAI names.
 # ABOUTME: resolve_ai_settings is pure; the client test imports config under a dummy environment.
+import ast
 import dataclasses
+from pathlib import Path
 
 import pytest
+
+from tests.ai_env import AI_ENV_NAMES
+
+CONFIG_PY = Path(__file__).resolve().parents[2] / "config.py"
 
 INPUTS = (
     "api_key",
@@ -132,3 +138,40 @@ def test_module_settings_read_the_legacy_key(config_module, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-legacy")
     config = config_module()
     assert config.AI_SETTINGS.api_key == "sk-legacy"
+
+
+def _env_names_read_by_config():
+    names = set()
+    for node in ast.walk(ast.parse(CONFIG_PY.read_text(encoding="utf-8"))):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "getenv"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            names.add(node.args[0].value)
+    return names
+
+
+def test_ai_env_names_match_what_config_reads():
+    non_ai = {"DISCORD_TOKEN", "GUARDABOT_DB"}
+    assert set(AI_ENV_NAMES) == _env_names_read_by_config() - non_ai, (
+        "tests/ai_env.py AI_ENV_NAMES must list every AI variable config.py reads; "
+        "a story that adds one (e.g. #284) adds it there"
+    )
+
+
+@pytest.fixture
+def exported_ai_settings(monkeypatch):
+    monkeypatch.setenv("AI_SUMMARY_REASONING_EFFORT", "bogus")
+    monkeypatch.setenv("AI_RECEIPT_MODEL", "vendor/other")
+    monkeypatch.setenv("AI_BASE_URL", "http://127.0.0.1:9")
+
+
+def test_crudobot_fixture_ignores_exported_ai_settings(exported_ai_settings, crudobot):
+    settings = crudobot.AI_SETTINGS
+    assert settings.receipt_model == "gpt-5-mini"
+    assert settings.summary_reasoning_effort == "low"
+    assert settings.base_url is None

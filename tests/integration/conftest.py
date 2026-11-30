@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo
 import pytest
 import pytest_asyncio
 
+from tests.ai_env import use_default_ai_env
+
 from . import fakes
 from .local_guard import IntegrationSettings, integration_settings, is_local_url
 
@@ -93,7 +95,7 @@ def integration_env(settings, tmp_path_factory):
 
     mp = pytest.MonkeyPatch()
     mp.setenv("DISCORD_TOKEN", "integration-dummy")
-    mp.setenv("OPENAI_API_KEY", "integration-dummy")
+    use_default_ai_env(mp, "integration-dummy")
     mp.setenv("SUPABASE_URL", settings.url)
     mp.setenv("SUPABASE_SERVICE_ROLE_KEY", settings.service_key)
     mp.setenv("TRANSPORTATION_CHANNEL_ID", "0")
