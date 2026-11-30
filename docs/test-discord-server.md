@@ -6,10 +6,17 @@ How to run Cholobots against a separate Discord server and the local Supabase st
 
 ## 1. Discord application (one-time, Jon)
 
-1. In the Discord Developer Portal, create a separate application and bot (not the production one).
-2. Under Bot, enable the privileged **Message Content Intent**. `cholobots.py` sets `intents.message_content = True`; without the toggle no `!` command is seen.
-3. OAuth2 URL: scope `bot`, permissions Send Messages, Read Message History, Embed Links, Attach Files, Add Reactions, View Channels. Open it and add the bot to the test server.
-4. Store the token in Jon's dev-env vault (`~/work/utils/jon-dev-env`), never in the repo. Bring it into `.env` or the shell through direnv, as described in README "Development environment".
+1. Create the test server first: in the Discord app, click **+** at the bottom of the server list, then **Create My Own**, then **For me and my friends**. You need Manage Server on it (the owner has it) to add the bot.
+2. In the [Discord Developer Portal](https://discord.com/developers/applications), click **New Application** and give it a name that is clearly not production (for example `Cholobots Test`).
+3. On the application's **Bot** page, turn on the privileged **Message Content Intent** and save. `cholobots.py` sets `intents.message_content = True`; without the toggle no `!` command is seen. Click **Reset Token** to get the token for step 5.
+4. Invite the bot to the test server:
+   1. Open the application's **OAuth2** page and scroll to **OAuth2 URL Generator**.
+   2. Under **Scopes**, tick only `bot`. The **Bot Permissions** grid and the **Generated URL** appear only after a scope is ticked.
+   3. Under **Bot Permissions**, tick View Channels, Send Messages, Read Message History, Embed Links, Attach Files and Add Reactions. If an **Integration Type** choice is shown, pick **Guild Install**.
+   4. Copy the **Generated URL** and open it in a browser logged in to the Discord account that owns the test server.
+   5. On the authorization page, choose the test server under **Add to server**, click **Continue**, leave the listed permissions on, click **Authorize**, and complete the captcha if one appears.
+   6. The bot now appears in the test server's member list, offline until it is started with its token.
+5. Store the token in Jon's dev-env vault (`~/work/utils/jon-dev-env`), never in the repo. Bring it into `.env` or the shell through direnv, as described in README "Development environment".
 
 ## 2. Server layout
 
