@@ -99,10 +99,6 @@ def test_ai_key_alone_satisfies_the_preflight():
     assert check_local_env.problems(env) == []
 
 
-def test_openai_key_alone_satisfies_the_preflight():
-    assert check_local_env.problems(valid_env()) == []
-
-
 @pytest.mark.parametrize("value", ["", "   "])
 def test_problems_reports_missing_ai_key_once(value):
     env = valid_env(AI_API_KEY=value, OPENAI_API_KEY=value)

@@ -73,20 +73,26 @@ def test_defaults_match_production_today(resolve):
     assert settings.summary_reasoning_effort == "low"
 
 
-def test_receipt_model_precedence(resolve):
-    full = dict(
-        api_key="k", receipt_model="a", legacy_receipt_model="b", model="c"
-    )
-    assert resolve(**full).receipt_model == "a"
-    del full["receipt_model"]
-    assert resolve(**full).receipt_model == "b"
-    del full["legacy_receipt_model"]
-    assert resolve(**full).receipt_model == "c"
+@pytest.mark.parametrize(
+    "inputs, expected",
+    [
+        (dict(receipt_model="a", legacy_receipt_model="b", model="c"), "a"),
+        (dict(legacy_receipt_model="b", model="c"), "b"),
+        (dict(model="c"), "c"),
+    ],
+    ids=["ai-receipt-model-wins", "legacy-crudobot-name-next", "ai-model-last"],
+)
+def test_receipt_model_precedence(resolve, inputs, expected):
+    assert resolve(api_key="k", **inputs).receipt_model == expected
 
 
-def test_summary_model_precedence(resolve):
-    assert resolve(api_key="k", summary_model="a", model="c").summary_model == "a"
-    assert resolve(api_key="k", model="c").summary_model == "c"
+@pytest.mark.parametrize(
+    "inputs, expected",
+    [(dict(summary_model="a", model="c"), "a"), (dict(model="c"), "c")],
+    ids=["ai-summary-model-wins", "ai-model-next"],
+)
+def test_summary_model_precedence(resolve, inputs, expected):
+    assert resolve(api_key="k", **inputs).summary_model == expected
 
 
 def test_model_applies_to_both_calls(resolve):

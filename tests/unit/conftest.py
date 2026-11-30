@@ -31,8 +31,8 @@ def _is_project_module(name):
     return any(name == pkg or name.startswith(pkg + ".") for pkg in PROJECT_PACKAGES)
 
 
-@pytest.fixture
-def crudobot(monkeypatch):
+def _import_bot(monkeypatch, module_name):
+    """Imports a bot module under a dummy env with no .env, a stub Supabase client and no network."""
     import dotenv
     import supabase
 
@@ -45,12 +45,22 @@ def crudobot(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", _no_network)
 
     before = set(sys.modules)
-    module = importlib.import_module("bots.crudobot")
+    module = importlib.import_module(module_name)
     monkeypatch.setattr(module, "supabase", _NoSupabase())
     yield module
     for name in set(sys.modules) - before:
         if _is_project_module(name):
             del sys.modules[name]
+
+
+@pytest.fixture
+def crudobot(monkeypatch):
+    yield from _import_bot(monkeypatch, "bots.crudobot")
+
+
+@pytest.fixture
+def chismebot(monkeypatch):
+    yield from _import_bot(monkeypatch, "bots.chismebot")
 
 
 @pytest.fixture
