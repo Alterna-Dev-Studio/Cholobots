@@ -12,12 +12,9 @@ from urllib import request
 
 import discord
 from discord.ext import commands
-from openai.types.responses import (
-    EasyInputMessageParam,
-    ResponseInputContentParam,
-    ResponseTextConfigParam,
-)
-from config import client
+from openai.types.chat import ChatCompletionContentPartParam, ChatCompletionUserMessageParam
+from openai.types.shared_params import ResponseFormatJSONSchema
+from config import AI_SETTINGS, client
 from supabase import create_client
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
@@ -36,7 +33,6 @@ class ReceiptSession(TypedDict):
 
 
 receipt_parse_sessions: Dict[int, ReceiptSession] = {}
-RECEIPT_MODEL = os.getenv("CRUDOBOT_RECEIPT_MODEL", "gpt-5-mini")
 SUPPORTED_RECEIPT_TYPES = {
     "application/pdf",
     "image/jpeg",
@@ -237,38 +233,32 @@ def parse_receipt_with_openai(filename: str, content_type: str, file_bytes: byte
         "missing values. Use 0 for unknown numeric values and null for unknown identifiers or dates."
     )
 
-    receipt_input: ResponseInputContentParam
+    encoded = base64.b64encode(file_bytes).decode("ascii")
+    data_url = f"data:{content_type};base64,{encoded}"
+    receipt_part: ChatCompletionContentPartParam
     if content_type == "application/pdf":
-        uploaded = client.files.create(
-            file=(filename, file_bytes, content_type),
-            purpose="user_data",
-        )
-        receipt_input = {"type": "input_file", "file_id": uploaded.id}
+        receipt_part = {"type": "file", "file": {"filename": filename, "file_data": data_url}}
     else:
-        encoded = base64.b64encode(file_bytes).decode("ascii")
-        receipt_input = {
-            "type": "input_image",
-            "image_url": f"data:{content_type};base64,{encoded}",
-            "detail": "high",
-        }
+        receipt_part = {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}}
 
-    prompt_input: ResponseInputContentParam = {"type": "input_text", "text": prompt}
-    receipt_message: EasyInputMessageParam = {
+    receipt_message: ChatCompletionUserMessageParam = {
         "role": "user",
-        "content": [receipt_input, prompt_input],
+        "content": [receipt_part, {"type": "text", "text": prompt}],
     }
-    receipt_format: ResponseTextConfigParam = {"format": {
-        "type": "json_schema",
+    receipt_format: ResponseFormatJSONSchema = {"type": "json_schema", "json_schema": {
         "name": "crudobot_contractor_receipt",
         "strict": True,
         "schema": RECEIPT_JSON_SCHEMA,
     }}
-    response = client.responses.create(
-        model=RECEIPT_MODEL,
-        input=[receipt_message],
-        text=receipt_format,
+    completion = client.chat.completions.create(
+        model=AI_SETTINGS.receipt_model,
+        messages=[receipt_message],
+        response_format=receipt_format,
     )
-    raw = response.output_text
+    message = completion.choices[0].message if completion.choices else None
+    if message is not None and message.refusal:
+        raise ValueError(f"The receipt parser refused: {message.refusal}")
+    raw = message.content if message is not None else None
     if not raw:
         raise ValueError("The receipt parser returned no data.")
     return clean_receipt_payload(json.loads(raw))

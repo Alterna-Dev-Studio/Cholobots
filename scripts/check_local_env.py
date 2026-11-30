@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # ABOUTME: Preflight for `make run`: refuses to start the bot unless .env points at the local Supabase stack.
-# ABOUTME: Also reports the empty secrets and bad channel id that would crash the bot at import or in on_ready.
+# ABOUTME: Also reports the empty secrets, bad channel id and reasoning effort that would crash the bot at startup.
 import argparse
 import os
 import sys
@@ -9,7 +9,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
-REQUIRED_SECRETS = ("DISCORD_TOKEN", "OPENAI_API_KEY", "SUPABASE_SERVICE_ROLE_KEY")
+REQUIRED_SECRETS = ("DISCORD_TOKEN", "SUPABASE_SERVICE_ROLE_KEY")
+AI_KEY_PROBLEM = "AI_API_KEY (or OPENAI_API_KEY) is empty in .env"
+# config.py's REASONING_EFFORTS plus "omit"; this script cannot import config.py,
+# so tests/unit/test_ai_settings.py keeps the two lists equal.
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "omit")
 DEFAULT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 
 
@@ -44,8 +48,12 @@ def problems(env: Mapping[str, str]) -> list[str]:
             f"SUPABASE_URL is {shown}: make run only starts the bot against the local stack "
             "(make db-up, then make db-env)."
         )
-    for name in REQUIRED_SECRETS:
-        if not (env.get(name) or "").strip():
+    ai_key_set = any((env.get(name) or "").strip() for name in ("AI_API_KEY", "OPENAI_API_KEY"))
+    for name in ("DISCORD_TOKEN", "AI_API_KEY", "SUPABASE_SERVICE_ROLE_KEY"):
+        if name == "AI_API_KEY":
+            if not ai_key_set:
+                found.append(AI_KEY_PROBLEM)
+        elif not (env.get(name) or "").strip():
             found.append(f"{name} is empty in .env")
     channel = env.get("TRANSPORTATION_CHANNEL_ID")
     if channel is not None:
@@ -53,6 +61,11 @@ def problems(env: Mapping[str, str]) -> list[str]:
             int(channel)
         except ValueError:
             found.append("TRANSPORTATION_CHANNEL_ID must be a whole number (use 0)")
+    effort = (env.get("AI_SUMMARY_REASONING_EFFORT") or "").strip()
+    if effort and effort.lower() not in REASONING_EFFORTS:
+        found.append(
+            f"AI_SUMMARY_REASONING_EFFORT={effort!r} is not one of: {', '.join(REASONING_EFFORTS)}"
+        )
     return found
 
 

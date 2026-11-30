@@ -31,12 +31,15 @@ Importing the wrong thing has side effects:
   `config` and every bot module and builds the bot. **Never import it in a test**; read its source
   with `ast` instead (`tests/unit/test_cholobots_entrypoint.py`).
 - `config.py` runs `load_dotenv(override=True)`, so a developer's `.env` beats the test
-  environment, and it raises without `DISCORD_TOKEN`/`OPENAI_API_KEY`.
+  environment, and it raises without `DISCORD_TOKEN` and an AI key (`AI_API_KEY` or `OPENAI_API_KEY`).
 - `bots/chismebot.py`, `bots/guardabot.py` and `bots/crudobot.py` call `create_client` at import;
   `bots/vueltabot.py` does too when loaded.
 
 The root `tests/conftest.py` therefore, before any bot module is imported: sets dummy values for
-`DISCORD_TOKEN`, `OPENAI_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`; patches
+`DISCORD_TOKEN`, a dummy `AI_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`; clears every
+AI variable listed in `tests/ai_env.py`, so tests always see the production defaults (`gpt-5-mini`,
+effort `low`, no base URL) and a test that needs other settings sets them with `monkeypatch.setenv`
+before importing (`config_module`) or patches the module's `AI_SETTINGS` with `dataclasses.replace`; patches
 `dotenv.load_dotenv` to a no-op; and patches `supabase.create_client` to return the fake client
 (unit) or the local-stack client (integration). Import bot modules inside tests or fixtures, after
 those patches, never at the top of a test file.
@@ -74,7 +77,7 @@ The client is synchronous and every call is a builder chain ending in `.execute(
   themselves. Create the rows a test needs with the `factories` fixture; do not rely on seed rows
   beyond what the smoke test pins.
 - An autouse fixture monkeypatches the `supabase` attribute of each bot module and `db.database`
-  to one local-stack client. Bot modules are imported with dummy `DISCORD_TOKEN`/`OPENAI_API_KEY`,
+  to one local-stack client. Bot modules are imported with dummy `DISCORD_TOKEN`/`AI_API_KEY` (every other AI variable cleared via `tests/ai_env.py`),
   `dotenv.load_dotenv` is a no-op, `urllib.request.urlopen` raises, and OpenAI is faked by
   patching `crudobot.parse_receipt_with_openai`.
 - `metichebot.local_now` is fixed to 2031-01-15 10:00 America/Chicago so seeded "today" rows never
@@ -123,7 +126,7 @@ The client is synchronous and every call is a builder chain ending in `.execute(
 ## Other rules
 
 - No network in unit tests: OpenAI calls are faked at `config.client` / the module's client
-  attribute; `urllib` calls to `DATA_SERVICE_URL` are patched.
+  attribute (the fakes expose only `chat.completions.create`, so a Responses or Files call fails); `urllib` calls to `DATA_SERVICE_URL` are patched.
 - SQLite (`db/database.py`) tests use a `tmp_path` database via `GUARDABOT_DB`.
 - Crudobot's JSON report files are written in the working directory: run those tests with
   `monkeypatch.chdir(tmp_path)`.

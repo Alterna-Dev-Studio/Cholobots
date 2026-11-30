@@ -23,9 +23,9 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 # Start clean: an inherited SUPABASE=/path/to/supabase would bypass the fake and reset a real local stack,
-# and inside the devcontainer DISCORD_TOKEN and OPENAI_API_KEY are real secrets.
+# and inside the devcontainer DISCORD_TOKEN, OPENAI_API_KEY and AI_API_KEY are real secrets.
 unset SUPABASE SUPABASE_START_EXCLUDE SUPABASE_RETRY_ATTEMPTS SUPABASE_RETRY_DELAY \
-    DOCKER_WAIT_LIMIT DOCKER_INIT DISCORD_TOKEN OPENAI_API_KEY \
+    DOCKER_WAIT_LIMIT DOCKER_INIT DISCORD_TOKEN OPENAI_API_KEY AI_API_KEY \
     FAKE_DOCKER_DOWN FAKE_DOCKER_DOWN_ONCE FAKE_STACK_STARTING FAKE_DB_RESET_FAILS FAKE_LEGACY_IPTABLES_BROKEN
 
 info "Testing $POST_CREATE and $POST_START"
@@ -178,7 +178,7 @@ make_workspace "$WS"
 : > "$CALLS"
 rm -f "$STATE/started"
 
-if (cd "$WS" && PATH="$BIN:$PATH" DOCKER_WAIT_LIMIT=5 DISCORD_TOKEN= OPENAI_API_KEY= \
+if (cd "$WS" && PATH="$BIN:$PATH" DOCKER_WAIT_LIMIT=5 DISCORD_TOKEN= OPENAI_API_KEY= AI_API_KEY= \
         .devcontainer/post-start.sh > "$TMP/start1.out" 2> "$TMP/start1.err"); then
     pass "post-start.sh first run exits 0"
 else
@@ -216,7 +216,7 @@ fi
 
 cp "$WS/.env" "$TMP/env.first"
 : > "$CALLS"
-if (cd "$WS" && PATH="$BIN:$PATH" DOCKER_WAIT_LIMIT=5 DISCORD_TOKEN= OPENAI_API_KEY= \
+if (cd "$WS" && PATH="$BIN:$PATH" DOCKER_WAIT_LIMIT=5 DISCORD_TOKEN= OPENAI_API_KEY= AI_API_KEY= \
         .devcontainer/post-start.sh > "$TMP/start2.out" 2> "$TMP/start2.err"); then
     pass "post-start.sh second run exits 0"
 else

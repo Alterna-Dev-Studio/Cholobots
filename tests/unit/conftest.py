@@ -13,6 +13,8 @@ PROJECT_PACKAGES = ("config", "bots", "db")
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests.ai_env import use_default_ai_env  # noqa: E402
+
 
 class _NoSupabase:
     """Stands in for the client crudobot builds at import; any query is a bug in a unit test."""
@@ -29,13 +31,13 @@ def _is_project_module(name):
     return any(name == pkg or name.startswith(pkg + ".") for pkg in PROJECT_PACKAGES)
 
 
-@pytest.fixture
-def crudobot(monkeypatch):
+def _import_bot(monkeypatch, module_name):
+    """Imports a bot module under a dummy env with no .env, a stub Supabase client and no network."""
     import dotenv
     import supabase
 
     monkeypatch.setenv("DISCORD_TOKEN", "unit-dummy")
-    monkeypatch.setenv("OPENAI_API_KEY", "unit-dummy")
+    use_default_ai_env(monkeypatch, "unit-dummy")
     monkeypatch.setenv("SUPABASE_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "unit-dummy")
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
@@ -43,9 +45,39 @@ def crudobot(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", _no_network)
 
     before = set(sys.modules)
-    module = importlib.import_module("bots.crudobot")
+    module = importlib.import_module(module_name)
     monkeypatch.setattr(module, "supabase", _NoSupabase())
     yield module
+    for name in set(sys.modules) - before:
+        if _is_project_module(name):
+            del sys.modules[name]
+
+
+@pytest.fixture
+def crudobot(monkeypatch):
+    yield from _import_bot(monkeypatch, "bots.crudobot")
+
+
+@pytest.fixture
+def chismebot(monkeypatch):
+    yield from _import_bot(monkeypatch, "bots.chismebot")
+
+
+@pytest.fixture
+def config_module(monkeypatch):
+    """Returns a loader that imports config under a clean AI environment; extra setenv calls go before it."""
+    import dotenv
+
+    use_default_ai_env(monkeypatch, "unit-dummy")
+    monkeypatch.setenv("DISCORD_TOKEN", "unit-dummy")
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
+
+    before = set(sys.modules)
+
+    def load():
+        return importlib.import_module("config")
+
+    yield load
     for name in set(sys.modules) - before:
         if _is_project_module(name):
             del sys.modules[name]

@@ -12,12 +12,13 @@ NO_ID = "00000000-0000-0000-0000-000000000000"
 class FakeOpenAI:
     def __init__(self, output_text):
         self.calls = []
-        self.responses = SimpleNamespace(create=self._respond)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._complete))
         self._output_text = output_text
 
-    def _respond(self, **kwargs):
+    def _complete(self, **kwargs):
         self.calls.append(kwargs)
-        return SimpleNamespace(output_text=self._output_text)
+        message = SimpleNamespace(content=self._output_text)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
 
 TODAY = "2031-01-15"

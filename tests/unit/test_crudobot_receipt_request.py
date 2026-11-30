@@ -1,4 +1,4 @@
-# ABOUTME: Pins the OpenAI request parse_receipt_with_openai sends, so typing refactors cannot change it.
+# ABOUTME: Pins the Chat Completions request parse_receipt_with_openai sends, so typing refactors cannot change it.
 # ABOUTME: Fakes crudobot.client and imports crudobot through the unit `crudobot` fixture; no network, no Supabase.
 import json
 from types import SimpleNamespace
@@ -9,19 +9,14 @@ PARSED = {"vendor": "Fake Hardware Supply 207", "transaction_type": "purchase", 
 
 
 class FakeOpenAI:
-    def __init__(self, output_text):
+    def __init__(self, content, refusal=None):
         self.calls = []
-        self.files = SimpleNamespace(create=self._upload)
-        self.responses = SimpleNamespace(create=self._respond)
-        self._output_text = output_text
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._complete))
+        self._message = SimpleNamespace(content=content, refusal=refusal)
 
-    def _upload(self, **kwargs):
-        self.calls.append(("files.create", kwargs))
-        return SimpleNamespace(id="file-test-1")
-
-    def _respond(self, **kwargs):
-        self.calls.append(("responses.create", kwargs))
-        return SimpleNamespace(output_text=self._output_text)
+    def _complete(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=self._message)])
 
 
 def test_image_receipt_request_matches_the_contract(crudobot, monkeypatch):
@@ -30,42 +25,49 @@ def test_image_receipt_request_matches_the_contract(crudobot, monkeypatch):
 
     result = crudobot.parse_receipt_with_openai("r.png", "image/png", b"\x89PNG fake")
 
-    assert [name for name, _ in fake.calls] == ["responses.create"]
-    kwargs = fake.calls[0][1]
-    assert set(kwargs) == {"model", "input", "text"}
-    assert kwargs["model"] == crudobot.RECEIPT_MODEL
-    assert len(kwargs["input"]) == 1
-    assert kwargs["input"][0]["role"] == "user"
-    content = kwargs["input"][0]["content"]
+    assert len(fake.calls) == 1
+    kwargs = fake.calls[0]
+    assert set(kwargs) == {"model", "messages", "response_format"}
+    assert kwargs["model"] == crudobot.AI_SETTINGS.receipt_model
+    assert len(kwargs["messages"]) == 1
+    assert kwargs["messages"][0]["role"] == "user"
+    content = kwargs["messages"][0]["content"]
     assert content[0] == {
-        "type": "input_image",
-        "image_url": "data:image/png;base64,iVBORyBmYWtl",
-        "detail": "high",
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,iVBORyBmYWtl", "detail": "high"},
     }
-    assert content[1]["type"] == "input_text"
+    assert content[1]["type"] == "text"
     assert content[1]["text"].startswith("Extract this contractor purchase or return receipt")
-    assert kwargs["text"] == {"format": {
+    assert kwargs["response_format"] == {
         "type": "json_schema",
-        "name": "crudobot_contractor_receipt",
-        "strict": True,
-        "schema": crudobot.RECEIPT_JSON_SCHEMA,
-    }}
+        "json_schema": {
+            "name": "crudobot_contractor_receipt",
+            "strict": True,
+            "schema": crudobot.RECEIPT_JSON_SCHEMA,
+        },
+    }
     assert result["vendor"] == "Fake Hardware Supply 207"
 
 
-def test_pdf_receipt_uploads_then_references_the_file(crudobot, monkeypatch):
+def test_pdf_receipt_is_sent_inline_as_a_file_part(crudobot, monkeypatch):
     fake = FakeOpenAI(json.dumps(PARSED))
     monkeypatch.setattr(crudobot, "client", fake)
 
     crudobot.parse_receipt_with_openai("r.pdf", "application/pdf", b"%PDF-1.4 test")
 
-    assert [name for name, _ in fake.calls] == ["files.create", "responses.create"]
-    assert fake.calls[0][1] == {
-        "file": ("r.pdf", b"%PDF-1.4 test", "application/pdf"),
-        "purpose": "user_data",
+    assert len(fake.calls) == 1
+    content = fake.calls[0]["messages"][0]["content"]
+    assert content[0] == {
+        "type": "file",
+        "file": {"filename": "r.pdf", "file_data": "data:application/pdf;base64,JVBERi0xLjQgdGVzdA=="},
     }
-    content = fake.calls[1][1]["input"][0]["content"]
-    assert content[0] == {"type": "input_file", "file_id": "file-test-1"}
+
+
+def test_refusal_raises(crudobot, monkeypatch):
+    monkeypatch.setattr(crudobot, "client", FakeOpenAI(None, refusal="no"))
+
+    with pytest.raises(ValueError, match="refused"):
+        crudobot.parse_receipt_with_openai("r.png", "image/png", b"\x89PNG fake")
 
 
 def test_empty_parser_output_raises(crudobot, monkeypatch):

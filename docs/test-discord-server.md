@@ -48,7 +48,7 @@ One account per seed person. List each Discord id next to the seed row it maps t
 
 1. `make setup` creates `.venv` and copies `.env.example` to `.env` (an existing `.env` is left alone).
 2. `make db-up` starts the local Supabase stack; `make db-reset` rebuilds it from the migrations and seed.
-3. `make db-env` prints a `SUPABASE_URL=` and a `SUPABASE_SERVICE_ROLE_KEY=` line; paste both over the matching lines in `.env`. Fill `OPENAI_API_KEY`.
+3. `make db-env` prints a `SUPABASE_URL=` and a `SUPABASE_SERVICE_ROLE_KEY=` line; paste both over the matching lines in `.env`. Fill `AI_API_KEY` (or `OPENAI_API_KEY`).
 4. Delete the `DISCORD_TOKEN=` line from `.env`. An empty `DISCORD_TOKEN=` overrides the vault token (`.env` wins), and a bare `DISCORD_TOKEN` with no `=` makes the Supabase CLI fail to parse `.env` (`unexpected character "D" in variable name`), which breaks `make db-up`. (Without the vault, paste the token after `DISCORD_TOKEN=` instead and skip the `dv` part of the next step.)
 5. Start the bot with the token loaded for that one command: `(eval "$(dv export project/cholobots-test-discord)" && make run)`. `make run` first checks `.env` and refuses to start, listing each problem, when `SUPABASE_URL` is not the local stack or a required secret is empty.
 6. Expect these console lines: `✅ ObiJuan loaded`, `✅ Vueltabot loaded`, `✅ Logged in as ...`.
@@ -56,7 +56,7 @@ One account per seed person. List each Discord id next to the seed row it maps t
 
 ## 6. Troubleshooting
 
-- `RuntimeError: DISCORD_TOKEN is missing`: start the bot through the `dv export` subshell in section 5 (or set it in `.env`), and make sure `.env` has no empty `DISCORD_TOKEN=` line. `OPENAI_API_KEY is missing`: set it in `.env` (`config.py`).
+- `RuntimeError: DISCORD_TOKEN is missing`: start the bot through the `dv export` subshell in section 5 (or set it in `.env`), and make sure `.env` has no empty `DISCORD_TOKEN=` line. `AI_API_KEY (or OPENAI_API_KEY) is missing`: set it in `.env` (`config.py`).
 - `make db-up` fails with `failed to parse environment file` / `unexpected character ... in variable name`: `.env` has a line with no `=`; delete it.
 - Supabase client errors at import: `SUPABASE_URL` or the key is empty. Chismebot, Guardabot and Crudobot create their client unguarded.
 - `ValueError` from an empty `TRANSPORTATION_CHANNEL_ID` ends `on_ready` early, so no pings. Use an integer (`0` if unused).
