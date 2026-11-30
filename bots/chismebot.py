@@ -7,7 +7,9 @@ from zoneinfo import ZoneInfo
 from discord.abc import Messageable
 from discord.ext import commands
 
-from config import client
+from openai import omit
+
+from config import AI_SETTINGS, client
 from supabase import PostgrestAPIResponse, create_client
 
 
@@ -288,10 +290,10 @@ def synthesize_summary(contact: Row, note: str) -> str:
     existing = contact.get("chisme_summary") or ""
 
     try:
-        resp = client.responses.create(
-            model="gpt-5-mini",
-            reasoning={"effort": "low"},
-            input=[
+        effort = AI_SETTINGS.summary_reasoning_effort
+        resp = client.chat.completions.create(
+            model=AI_SETTINGS.summary_model,
+            messages=[
                 {
                     "role": "system",
                     "content": (
@@ -309,9 +311,10 @@ def synthesize_summary(contact: Row, note: str) -> str:
                     ),
                 },
             ],
-            max_output_tokens=500,
+            max_completion_tokens=500,
+            reasoning_effort=effort if effort is not None else omit,
         )
-        text = getattr(resp, "output_text", "") or ""
+        text = (resp.choices[0].message.content or "") if resp.choices else ""
         return text.strip()[:1800] if text.strip() else (existing + "\n" + note)[:1800]
     except Exception:
         return (existing + "\n" + note).strip()[:1800]

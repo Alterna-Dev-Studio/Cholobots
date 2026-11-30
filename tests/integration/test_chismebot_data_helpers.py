@@ -1,8 +1,10 @@
 # ABOUTME: Pins what Chismebot's contact, journal, oven and lead helpers read and write in Supabase.
 # ABOUTME: Runs against the local stack; the OpenAI client is faked, so no request leaves the machine.
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
+from openai import omit
 
 pytestmark = pytest.mark.integration
 
@@ -12,12 +14,13 @@ NO_ID = "00000000-0000-0000-0000-000000000000"
 class FakeOpenAI:
     def __init__(self, output_text):
         self.calls = []
-        self.responses = SimpleNamespace(create=self._respond)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._complete))
         self._output_text = output_text
 
-    def _respond(self, **kwargs):
+    def _complete(self, **kwargs):
         self.calls.append(kwargs)
-        return SimpleNamespace(output_text=self._output_text)
+        message = SimpleNamespace(content=self._output_text)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
 
 TODAY = "2031-01-15"
@@ -104,7 +107,28 @@ def test_add_note_writes_note_and_updates_contact(chismebot, db, factories, monk
     assert row["last_contact_date"] == TODAY
     assert _rows(db, "chisme_notes", id=note["id"])[0]["note_date"] == TODAY
     assert len(fake.calls) == 1
-    assert fake.calls[0]["model"] == "gpt-5-mini"
+    request = fake.calls[0]
+    assert request["model"] == "gpt-5-mini"
+    assert request["reasoning_effort"] == "low"
+    assert request["max_completion_tokens"] == 500
+    assert [m["role"] for m in request["messages"]] == ["system", "user"]
+
+
+def test_add_note_omits_reasoning_effort_when_configured(chismebot, db, factories, monkeypatch):
+    fake = FakeOpenAI("Summary v3")
+    monkeypatch.setattr(chismebot, "client", fake)
+    monkeypatch.setattr(
+        chismebot,
+        "AI_SETTINGS",
+        dataclasses.replace(chismebot.AI_SETTINGS, summary_reasoning_effort=None),
+    )
+    contact = factories.chisme_contact("Chisme Probe No Effort")
+
+    chismebot.add_note(contact, "Plain note", created_by="tester")
+
+    assert fake.calls[0]["reasoning_effort"] is omit
+    row = _rows(db, "chisme_contacts", id=contact["id"])[0]
+    assert row["chisme_summary"] == "Summary v3"
 
 
 def test_set_active_upserts_and_next_burner_skips_used(chismebot, db, factories):
