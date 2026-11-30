@@ -75,6 +75,14 @@ exit 0
 STUB
 chmod +x "$STUB_BIN/docker"
 
+# ssh-add stub: `ssh-add -l` exits STUB_SSH_ADD_RC (0 = the agent holds a key,
+# 1 = no identities, 2 = unreachable).
+cat >"$STUB_BIN/ssh-add" <<'STUB'
+#!/usr/bin/env bash
+exit "${STUB_SSH_ADD_RC:-0}"
+STUB
+chmod +x "$STUB_BIN/ssh-add"
+
 export PATH="$STUB_BIN:$PATH"
 export STUB_LOG_DIR="$TMP/logs"
 mkdir -p "$STUB_LOG_DIR"
@@ -83,7 +91,7 @@ mkdir -p "$STUB_LOG_DIR"
 
 export XDG_CACHE_HOME="$TMP/cache"
 unset GH_TOKEN GITHUB_TOKEN GH_TOKEN_FOR_PACKAGES CHOLOBOTS_CONTAINER_GH_TOKEN SSH_AUTH_SOCK \
-    CHOLOBOTS_DEVCONTAINER_IMAGE STUB_PULL_EXIT || true
+    CHOLOBOTS_DEVCONTAINER_IMAGE STUB_PULL_EXIT STUB_SSH_ADD_RC || true
 
 # Sandbox source repo holding a copy of the scripts, so launch.sh's REPO_ROOT is the sandbox.
 SANDBOX="$TMP/sandbox"
@@ -144,6 +152,15 @@ assert_true "3: up mounts the agent socket" \
     "grep -qF -- '--mount type=bind,source=$SOCK,target=/tmp/cholobots-ssh-agent.sock' \"\$STUB_LOG_DIR/up.log\""
 assert_true "3: ssh config uses IdentityAgent" "grep -qF 'IdentityAgent /tmp/cholobots-ssh-agent.sock' \"\$STUB_LOG_DIR/docker.log\""
 assert_true "3: no gh auth login" "! grep -q 'gh auth login' \"\$STUB_LOG_DIR/docker.log\""
+
+# 3b. An ssh-agent socket whose agent holds no key (#309) is not forwarded, and
+# the user is warned exactly as with no agent at all.
+reset_logs
+SSH_AUTH_SOCK="$SOCK" STUB_SSH_ADD_RC=1 launch "$TMP/wt3b" feature/threeb --worktree main || true
+assert_true "3b: an empty agent is not mounted" \
+    "! grep -qF 'cholobots-ssh-agent.sock' \"\$STUB_LOG_DIR/up.log\""
+assert_true "3b: no IdentityAgent for an empty agent" "! grep -qF 'IdentityAgent' \"\$STUB_LOG_DIR/docker.log\""
+assert_true "3b: warns that no usable credential exists" "grep -q 'no CHOLOBOTS_CONTAINER_GH_TOKEN' \"$TMP/err\""
 
 # 4. Clone mode: both remotes, HTTPS only with a token, marker file.
 reset_logs

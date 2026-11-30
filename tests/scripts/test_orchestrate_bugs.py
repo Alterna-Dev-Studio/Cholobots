@@ -1711,3 +1711,197 @@ class TestResumeMapsAlreadyClosedToComplete:
         assert bug["status"] == "complete"
         assert bug["outcome"] == "already_closed"
         assert orch.sm.count_status("complete") == 1
+
+
+# ── #309: unpushed work survives teardown, push-access preflight ────
+
+
+def _fake_teardown(tmp_path):
+    """A teardown.sh that logs its argv and deletes the clone unless told
+    --keep-clone, like the real one."""
+    calls = tmp_path / "teardown-calls.log"
+    script = tmp_path / "teardown.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{calls}"\n'
+        '[ "${2:-}" = "--keep-clone" ] || rm -rf "$1"\n'
+    )
+    script.chmod(0o755)
+    return calls
+
+
+def _clone_with_commit(tmp_path, clone_path, commit=True):
+    """A shallow clone of a throwaway origin, as launch.sh makes, optionally
+    holding a commit on a fix branch that no remote has."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "a.txt").write_text("a\n")
+    _git(origin, "add", "a.txt")
+    _git(origin, "commit", "-q", "-m", "init")
+    _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{origin}", str(clone_path))
+    if commit:
+        _git(clone_path, "switch", "-q", "-c", "fix/101-thing")
+        (Path(clone_path) / "a.txt").write_text("fixed\n")
+        _git(clone_path, "commit", "-q", "-am", "fix(#101): thing")
+    return origin
+
+
+class TestTeardownSavesUnpushedWork:
+    """#309: a worker that committed but could not push escalated, and teardown
+    deleted the clone holding the only copy of the commits."""
+
+    def test_teardown_bundles_unpushed_commits(self, tmp_path):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = orch.sm.get_bug(101)["clonePath"]
+        origin = _clone_with_commit(tmp_path, clone)
+        calls = _fake_teardown(tmp_path)
+
+        assert orch._teardown(clone) is True
+
+        saved = orch.sm.get_bug(101)["savedWork"]
+        assert len(saved) == 1 and saved[0].startswith(f"{clone}-") and saved[0].endswith(".bundle")
+        assert os.path.isfile(saved[0])
+        _git(origin, "bundle", "verify", saved[0])
+        heads = _git(origin, "bundle", "list-heads", saved[0])
+        assert "refs/heads/fix/101-thing" in heads
+        assert calls.read_text().split() == [clone]
+        assert not os.path.exists(clone)
+        assert "cloneKept" not in orch.sm.get_bug(101)
+
+    def test_teardown_without_unpushed_commits_saves_nothing(self, tmp_path):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = orch.sm.get_bug(101)["clonePath"]
+        _clone_with_commit(tmp_path, clone, commit=False)
+        _fake_teardown(tmp_path)
+
+        assert orch._teardown(clone) is True
+
+        assert "savedWork" not in orch.sm.get_bug(101)
+        assert not list(Path(clone).parent.glob("*.bundle"))
+
+    def test_teardown_saves_uncommitted_changes_as_a_patch(self, tmp_path):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = orch.sm.get_bug(101)["clonePath"]
+        _clone_with_commit(tmp_path, clone, commit=False)
+        (Path(clone) / "a.txt").write_text("half done\n")
+        _fake_teardown(tmp_path)
+
+        orch._teardown(clone)
+
+        [patch] = orch.sm.get_bug(101)["savedWork"]
+        assert patch.endswith(".uncommitted.patch")
+        assert "+half done" in Path(patch).read_text()
+
+    def test_teardown_keeps_clone_when_bundle_fails(self, tmp_path, monkeypatch):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = orch.sm.get_bug(101)["clonePath"]
+        _clone_with_commit(tmp_path, clone)
+        calls = _fake_teardown(tmp_path)
+        real_git = orch._git_in_clone
+
+        def failing_bundle(path, *args, timeout=30):
+            if args[0] == "bundle":
+                return None
+            return real_git(path, *args, timeout=timeout)
+
+        monkeypatch.setattr(orch, "_git_in_clone", failing_bundle)
+
+        orch._teardown(clone)
+
+        assert calls.read_text().split() == [clone, "--keep-clone"]
+        assert os.path.isdir(clone)
+        assert orch.sm.get_bug(101)["cloneKept"] is True
+
+    def test_escalated_completion_saves_bundle(self, tmp_path, monkeypatch, capsys):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = orch.sm.get_bug(101)["clonePath"]
+        _clone_with_commit(tmp_path, clone)
+        _fake_teardown(tmp_path)
+        orch.sm.update_bug(101, status="active", pid=99999)
+        monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
+        monkeypatch.setattr(
+            "orchestrate_bugs.determine_outcome",
+            lambda ref, log_file, container_id=None, state_dir="/tmp": ("escalated", "none", None),
+        )
+
+        orch.check_completions()
+
+        bug = orch.sm.get_bug(101)
+        assert bug["status"] == "escalated"
+        assert os.path.isfile(bug["savedWork"][0])
+        assert "COMPLETED:101:escalated:none" in capsys.readouterr().out
+
+
+class TestKeptCloneIsNotRelaunched:
+    """launch.sh reuses an existing clone directory, so a bug whose clone was
+    kept with unsaved work must not be requeued over it."""
+
+    def _orch(self, tmp_path, monkeypatch):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+
+        def keep(path):
+            orch.sm.update_bug(101, cloneKept=True)
+            return True
+
+        monkeypatch.setattr(orch, "_teardown", keep)
+        monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
+        return orch
+
+    def test_signal_cleanup_does_not_requeue_a_kept_clone(self, tmp_path, monkeypatch, capsys):
+        orch = self._orch(tmp_path, monkeypatch)
+        orch.sm.update_bug(101, status="active", pid=None)
+
+        orch._cleanup_active()
+
+        bug = orch.sm.get_bug(101)
+        assert (bug["status"], bug["outcome"]) == ("error", "clone_kept")
+        assert "COMPLETED:101:clone_kept:none" in capsys.readouterr().out
+
+    def test_launching_cleanup_does_not_requeue_a_kept_clone(self, tmp_path, monkeypatch):
+        orch = self._orch(tmp_path, monkeypatch)
+        orch.sm.update_bug(101, status="launching")
+
+        orch._cleanup_launching()
+
+        assert orch.sm.get_bug(101)["outcome"] == "clone_kept"
+
+    def test_resume_does_not_requeue_a_kept_clone(self, tmp_path, monkeypatch):
+        orch = self._orch(tmp_path, monkeypatch)
+        orch.sm.update_bug(101, status="launching")
+
+        orch._resume()
+
+        assert orch.sm.get_bug(101)["outcome"] == "clone_kept"
+        assert orch.sm.next_queued_ref() is None
+
+    def test_launch_failure_does_not_retry_over_a_kept_clone(self, tmp_path, monkeypatch):
+        orch = self._orch(tmp_path, monkeypatch)
+        orch.sm.update_bug(101, status="launching")
+
+        orch._handle_launch_failure(101, orch.sm.get_bug(101)["clonePath"], "boom")
+
+        assert orch.sm.get_bug(101)["status"] == "error"
+        assert orch.sm.next_queued_ref() is None
+
+
+class TestMainRefusesWithoutPushAccess:
+    def test_main_exits_3_without_push_access(self, tmp_path, monkeypatch):
+        import orchestrate_bugs
+        import orchestrate_epic
+
+        bugs_file = tmp_path / "bugs.json"
+        bugs_file.write_text(json.dumps(make_bugs([101])))
+        monkeypatch.setattr(sys, "argv", ["orchestrate_bugs.py", "1", str(bugs_file)])
+        monkeypatch.setattr(orchestrate_epic, "container_push_access_problem",
+                            lambda: "no CHOLOBOTS_CONTAINER_GH_TOKEN and no ssh-agent socket")
+
+        def constructed(*a, **k):
+            raise AssertionError("Orchestrator must not be constructed")
+
+        monkeypatch.setattr(orchestrate_bugs, "Orchestrator", constructed)
+
+        with pytest.raises(SystemExit) as exc:
+            orchestrate_bugs.main()
+
+        assert exc.value.code == 3

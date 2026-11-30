@@ -3372,3 +3372,122 @@ class TestUsage:
         result = self._run(tmp_path, "--bogus")
         assert result.returncode == 1
         assert "--dry-run" in result.stderr
+
+
+# ── #309: container push-access preflight ───────────────────────────
+
+
+@pytest.fixture
+def agent_socket():
+    """A real bound AF_UNIX socket standing in for SSH_AUTH_SOCK. AF_UNIX paths
+    are capped near 108 bytes, so it lives in a short temp dir."""
+    import socket
+    import tempfile
+
+    d = tempfile.mkdtemp(prefix="sa")
+    path = os.path.join(d, "agent.sock")
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(path)
+    yield path
+    s.close()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _ssh_add_exits(code, calls=None):
+    def run(argv, **kwargs):
+        if calls is not None:
+            calls.append(argv)
+        return SimpleNamespace(returncode=code, stdout="", stderr="")
+    return run
+
+
+class TestContainerPushAccessProblem:
+    def test_push_access_ok_with_container_token(self):
+        from orchestrate_epic import container_push_access_problem
+
+        calls = []
+        assert container_push_access_problem(
+            {"CHOLOBOTS_CONTAINER_GH_TOKEN": "t"}, run=_ssh_add_exits(1, calls)) is None
+        assert calls == []
+
+    def test_push_access_refused_without_token_or_socket(self):
+        from orchestrate_epic import container_push_access_problem
+
+        reason = container_push_access_problem({"CHOLOBOTS_CONTAINER_GH_TOKEN": "  "},
+                                               run=_ssh_add_exits(0))
+        assert reason is not None
+        assert "CHOLOBOTS_CONTAINER_GH_TOKEN" in reason and "socket" in reason
+
+    def test_push_access_refused_for_agent_with_no_identities(self, agent_socket):
+        """The #309 host: a live agent socket whose agent holds no key."""
+        from orchestrate_epic import container_push_access_problem
+
+        reason = container_push_access_problem({"SSH_AUTH_SOCK": agent_socket},
+                                               run=_ssh_add_exits(1))
+        assert reason is not None and "no identities" in reason
+
+    def test_push_access_ok_for_agent_with_identity(self, agent_socket):
+        from orchestrate_epic import container_push_access_problem
+
+        calls = []
+        assert container_push_access_problem({"SSH_AUTH_SOCK": agent_socket},
+                                             run=_ssh_add_exits(0, calls)) is None
+        assert calls == [["ssh-add", "-l"]]
+
+    def test_push_access_refused_when_ssh_add_missing(self, agent_socket):
+        from orchestrate_epic import container_push_access_problem
+
+        def missing(argv, **kwargs):
+            raise FileNotFoundError("ssh-add")
+
+        reason = container_push_access_problem({"SSH_AUTH_SOCK": agent_socket}, run=missing)
+        assert reason is not None and "ssh-add" in reason
+
+    def test_a_regular_file_is_not_an_agent_socket(self, tmp_path):
+        from orchestrate_epic import container_push_access_problem
+
+        not_a_socket = tmp_path / "file"
+        not_a_socket.write_text("")
+        reason = container_push_access_problem({"SSH_AUTH_SOCK": str(not_a_socket)},
+                                               run=_ssh_add_exits(0))
+        assert reason is not None and "socket" in reason
+
+
+class TestMainRefusesWithoutPushAccess:
+    def _main(self, tmp_path, monkeypatch, *extra):
+        import orchestrate_epic
+
+        stories = tmp_path / "stories.json"
+        stories.write_text("[]")
+        monkeypatch.setattr(sys, "argv", ["orchestrate_epic.py", "99999", "1", str(stories), *extra])
+        consulted = []
+
+        def problem():
+            consulted.append(True)
+            return "no CHOLOBOTS_CONTAINER_GH_TOKEN and no ssh-agent socket"
+
+        monkeypatch.setattr(orchestrate_epic, "container_push_access_problem", problem)
+        constructed = []
+
+        class FakeOrchestrator:
+            def __init__(self, *a, **k):
+                constructed.append(k)
+
+            def run(self):
+                pass
+
+        monkeypatch.setattr(orchestrate_epic, "Orchestrator", FakeOrchestrator)
+        orchestrate_epic.main()
+        return consulted, constructed
+
+    def test_main_exits_3_without_push_access(self, tmp_path, monkeypatch):
+        with pytest.raises(SystemExit) as exc:
+            self._main(tmp_path, monkeypatch)
+
+        assert exc.value.code == 3
+
+    def test_dry_run_skips_the_preflight(self, tmp_path, monkeypatch):
+        consulted, constructed = self._main(tmp_path, monkeypatch, "--dry-run")
+
+        assert consulted == []
+        assert constructed and constructed[0]["dry_run"] is True

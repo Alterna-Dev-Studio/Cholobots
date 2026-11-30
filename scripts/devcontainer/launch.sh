@@ -249,9 +249,11 @@ if [ -f "$WS/.devcontainer/devcontainer-lock.json" ]; then
     cp "$WS/.devcontainer/devcontainer-lock.json" "$OVERRIDE_DIR/devcontainer-lock.json"
 fi
 
-# Without a token, forward the host ssh-agent socket (Linux; macOS uses the token).
+# Without a token, forward the host ssh-agent socket (Linux; macOS uses the token),
+# but only when the agent holds a key: `ssh-add -l` exits 1 for an empty agent
+# and 2 when it cannot be reached, and either means pushes would fail.
 SSH_AGENT_MOUNTED=0
-if [ -z "$CONTAINER_TOKEN" ] && [ -S "${SSH_AUTH_SOCK:-}" ]; then
+if [ -z "$CONTAINER_TOKEN" ] && [ -S "${SSH_AUTH_SOCK:-}" ] && ssh-add -l >/dev/null 2>&1; then
     UP_FLAGS+=(--mount "type=bind,source=$SSH_AUTH_SOCK,target=/tmp/cholobots-ssh-agent.sock")
     SSH_AGENT_MOUNTED=1
 fi
@@ -299,7 +301,7 @@ elif [ "$SSH_AGENT_MOUNTED" -eq 1 ]; then
     docker exec -u vscode "$CONTAINER_ID" sh -c 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf "Host github.com\n  IdentityAgent /tmp/cholobots-ssh-agent.sock\n  StrictHostKeyChecking accept-new\n" > ~/.ssh/config && chmod 600 ~/.ssh/config' \
         >/dev/null 2>&1 || echo "Warning: could not configure the forwarded ssh-agent for vscode; pushes may fail." >&2
 else
-    echo "Warning: no CHOLOBOTS_CONTAINER_GH_TOKEN and no ssh-agent; pushes from the container will fail." >&2
+    echo "Warning: no CHOLOBOTS_CONTAINER_GH_TOKEN and no ssh-agent with a loaded key; pushes from the container will fail." >&2
 fi
 
 if [ "$WORKTREE_MODE" -eq 1 ]; then

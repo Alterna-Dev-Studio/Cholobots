@@ -29,6 +29,9 @@ def tmp_env(tmp_path, monkeypatch):
     never touch the developer's own clone .
     """
     monkeypatch.setenv("ORCHESTRATE_REPO_ROOT", str(make_host_repo(tmp_path / "host-repo", remote="upstream")))
+    # The container-mode push-access preflight (#309) passes on a non-empty token;
+    # the mock scripts never push, so a dummy one is enough.
+    monkeypatch.setenv("CHOLOBOTS_CONTAINER_GH_TOKEN", "e2e-dummy-token")
 
     stories_3 = tmp_path / "stories-3.json"
     stories_3.write_text(json.dumps([

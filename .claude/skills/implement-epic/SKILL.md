@@ -11,6 +11,7 @@ allowed-tools:
   - Bash(nohup python3 scripts/devcontainer/*)
   - Bash(scripts/devcontainer/*)
   - Bash(docker info*)
+  - Bash(ssh-add -l*)
   - Bash(docker ps *)
   - Bash(ps -p *)
   - Bash(tail *)
@@ -102,7 +103,8 @@ fails, stop and say exactly what is missing.
 **Container substrate, container mode only.** `docker info` must succeed; the five scripts
 `scripts/devcontainer/{launch,prepare-clone,exec,exec-skill,teardown}.sh` must exist and be
 executable; and `npx --yes @devcontainers/cli@<DEVCONTAINER_MIN_VERSION from
-scripts/devcontainer/launch.sh> --version` must succeed. If anything is missing, stop, name it,
+scripts/devcontainer/launch.sh> --version` must succeed. Except with `--dry-run` (which never
+pushes), containers also need GitHub push access: `CHOLOBOTS_CONTAINER_GH_TOKEN` must be non-empty (check with `test -n "$CHOLOBOTS_CONTAINER_GH_TOKEN"`, never print it), or `test -S "$SSH_AUTH_SOCK" && ssh-add -l` must succeed (an agent with no identities does not count). If neither, stop and suggest exporting the token, loading a GitHub key with `ssh-add`, or re-invoking with `--worktrees`. The orchestrator runs the same check and exits 3. If anything is missing, stop, name it,
 and suggest re-invoking with `--worktrees`. Never fall back to worktree mode silently.
 
 ## Step 1: Initialize and reconcile the state file
@@ -510,7 +512,9 @@ base. Branch names are never derived from a ref.
    echo "PID: $!"
    ```
    Note the PID. An exit of 1 right away (bad arguments, or `ERROR: Circular dependency`) is in
-   the log; an exit of 2 after a signal still emits a `DONE` line.
+   the log; an exit of 2 after a signal still emits a `DONE` line. An exit of 3 right away means the
+   containers would have no GitHub push access (see the container substrate check); nothing was
+   launched. `--dry-run` skips that check.
 3. Start monitoring with `/loop` and note the **job ID** it returns:
    ```
    /loop 5m Check orchestrator status: tail -5 /tmp/epic-<epic-ref>/orchestrator.log; wc -c /tmp/epic-<epic-ref>/story-*.log 2>/dev/null; if ps -p <PID> > /dev/null 2>&1; then echo "orchestrator alive"; else PHASE=$(python3 -c "import json; print(json.load(open('/tmp/implement-epic-<epic-ref>.json')).get('phase','unknown'))" 2>/dev/null); echo "orchestrator DEAD, phase: $PHASE"; [ "$PHASE" != "running" ] && echo "TERMINAL: proceed to Step 5"; fi

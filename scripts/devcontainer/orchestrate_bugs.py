@@ -93,6 +93,12 @@ class BugRecord(TypedDict):
     containerId: str | None
     launchAttempts: NotRequired[int]
     teardownFailed: NotRequired[bool]
+    # Bundles/patches of work the clone held that no remote had, saved before
+    # teardown deleted it (#309).
+    savedWork: NotRequired[list[str]]
+    # The clone was kept because its unpushed work could not be saved; the bug
+    # must not be relaunched over it.
+    cloneKept: NotRequired[bool]
 
 
 class BugsState(TypedDict):
@@ -238,7 +244,8 @@ class StateManager:
 # host-repo base-branch resolution.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from orchestrate_epic import (  # noqa: E402
-    HostRepoBaseMixin, is_agent_process, read_log_tail, valid_pr_number,
+    HostRepoBaseMixin, exit_without_push_access, is_agent_process, read_log_tail,
+    valid_pr_number,
 )
 
 
@@ -450,7 +457,7 @@ class Orchestrator(HostRepoBaseMixin):
             clone_path = bug["clonePath"]
             # On a failed cleanup the bug keeps its status: the next run's
             # _resume sweeps it again instead of launching over the leftover.
-            if self._teardown(clone_path):
+            if self._teardown(clone_path) and not self._hold_kept_clone(ref):
                 self.sm.update_bug(ref, status="queued", pid=None)
 
     def _cleanup_launching(self):
@@ -484,8 +491,96 @@ class Orchestrator(HostRepoBaseMixin):
         for bug in self.sm.bugs_with_status("launching"):
             ref = bug["ref"]
             clone_path = bug["clonePath"]
-            if self._teardown(clone_path):
+            if self._teardown(clone_path) and not self._hold_kept_clone(ref):
                 self.sm.update_bug(ref, status="queued")
+
+    def _bug_for_clone(self, clone_path):
+        for bug in self.sm.state["bugs"]:
+            if bug.get("clonePath") == clone_path:
+                return bug
+        return None
+
+    def _hold_kept_clone(self, ref):
+        """Make a bug whose clone was kept terminal instead of requeueing it.
+
+        launch.sh reuses an existing clone directory, so a relaunch would run
+        over the kept work and a later teardown would delete it. Returns True
+        when the bug was held.
+        """
+        bug = self.sm.get_bug(ref)
+        if not bug or not bug.get("cloneKept"):
+            return False
+        log(f"Bug {ref}: its clone {bug['clonePath']} was kept with unsaved work; "
+            f"not requeueing")
+        self.sm.update_bug(
+            ref, status="error", outcome="clone_kept",
+            completedAt=utcnow_iso(), pid=None,
+        )
+        emit(f"COMPLETED:{ref}:clone_kept:none")
+        return True
+
+    def _git_in_clone(self, clone_path, *args, timeout=30):
+        """Run host git in a clone the container's user wrote; never raises.
+
+        Returns the CompletedProcess, or None when git could not be run.
+        """
+        try:
+            return subprocess.run(
+                ["git", "-c", f"safe.directory={clone_path}", "-C", clone_path, *args],
+                capture_output=True, text=True, timeout=timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log(f"WARNING: git {args[0]} in {clone_path} failed: {type(e).__name__}")
+            return None
+
+    def _save_unpushed_work(self, clone_path):
+        """Save what the clone holds that no remote has, before it is deleted.
+
+        Commits on any local branch that no remote-tracking ref contains go
+        into a git bundle next to the clone (`<clone>-<UTC stamp>.bundle`,
+        beside `<clone>.log`). Uncommitted changes to tracked files go into
+        `<clone>-<stamp>.uncommitted.patch` (best effort). Returns
+        (ok, saved_paths): ok is False when the commits could not be saved, so
+        the caller must keep the clone. Never raises: it runs from signal
+        cleanup too.
+        """
+        if not os.path.isdir(os.path.join(clone_path, ".git")):
+            return True, []
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        saved = []
+
+        status = self._git_in_clone(clone_path, "status", "--porcelain", "--untracked-files=no")
+        if status is not None and status.returncode == 0 and status.stdout.strip():
+            patch_path = f"{clone_path}-{stamp}.uncommitted.patch"
+            diff = self._git_in_clone(clone_path, "diff", "--binary", "HEAD")
+            if diff is not None and diff.returncode == 0:
+                try:
+                    with open(patch_path, "w") as f:
+                        f.write(diff.stdout)
+                    saved.append(patch_path)
+                    log(f"Saved uncommitted changes to tracked files of {clone_path} to {patch_path}")
+                except OSError as e:
+                    log(f"WARNING: could not write {patch_path}: {e}")
+            else:
+                log(f"WARNING: could not diff the uncommitted changes in {clone_path}")
+
+        unpushed = self._git_in_clone(clone_path, "rev-list", "--branches", "--not", "--remotes")
+        if unpushed is None or unpushed.returncode != 0:
+            return False, saved
+        if not unpushed.stdout.strip():
+            return True, saved
+        bundle_path = f"{clone_path}-{stamp}.bundle"
+        bundle = self._git_in_clone(
+            clone_path, "bundle", "create", bundle_path, "--branches", "--not", "--remotes",
+        )
+        if bundle is None or bundle.returncode != 0 or not os.path.isfile(bundle_path):
+            if bundle is not None:
+                log(f"WARNING: git bundle failed for {clone_path}: {(bundle.stderr or '').strip()}")
+            return False, saved
+        count = len(unpushed.stdout.split())
+        log(f"Saved {count} unpushed commit(s) of {clone_path} to {bundle_path}")
+        saved.append(bundle_path)
+        return True, saved
 
     def _teardown(self, clone_path):
         """Run teardown.sh for a clone path. Returns True when it succeeded.
@@ -493,10 +588,24 @@ class Orchestrator(HostRepoBaseMixin):
         A failure is logged, not raised, but callers must not requeue a bug
         whose cleanup failed: a retry would bind a second container to the
         same clone folder.
+
+        Work in the clone that no remote has is saved first (#309); when that
+        fails the clone is kept (`--keep-clone`) and its bug flagged
+        `cloneKept`, which callers that requeue check via _hold_kept_clone.
         """
+        ok, saved = self._save_unpushed_work(clone_path)
+        bug = self._bug_for_clone(clone_path)
+        if bug is not None and saved:
+            self.sm.update_bug(bug["ref"], savedWork=[*bug.get("savedWork", []), *saved])
+        args = [str(self.script_dir / "teardown.sh"), clone_path]
+        if not ok:
+            args.append("--keep-clone")
+            log(f"WARNING: kept {clone_path}: could not save its unpushed commits")
+            if bug is not None:
+                self.sm.update_bug(bug["ref"], cloneKept=True)
         try:
             result = subprocess.run(
-                [str(self.script_dir / "teardown.sh"), clone_path],
+                args,
                 capture_output=True, text=True, timeout=30,
             )
         except subprocess.TimeoutExpired:
@@ -519,6 +628,8 @@ class Orchestrator(HostRepoBaseMixin):
         can still force-remove the leak. Returns True when it was requeued.
         """
         if self._teardown(clone_path):
+            if self._hold_kept_clone(ref):
+                return False
             self.sm.update_bug(ref, status="queued", **fields)
             return True
         log(f"Bug {ref}: cleanup of {clone_path} failed; not requeueing "
@@ -749,6 +860,8 @@ class Orchestrator(HostRepoBaseMixin):
         bug = self.sm.get_bug(ref)
         attempts = bug.get("launchAttempts", 0) + 1
         cleaned = self._teardown(clone_path)
+        # A retry would reuse (and later delete) a clone kept with unsaved work.
+        kept = bool(self.sm.get_bug(ref).get("cloneKept"))
 
         # Persist containerId whenever we have one so _final_cleanup can
         # force-remove the leak if teardown.sh silently failed. Applies to
@@ -761,8 +874,11 @@ class Orchestrator(HostRepoBaseMixin):
             # clone path and container id are kept for the final cleanup.
             log(f"Cleanup failed for bug {ref}; not retrying, clone kept at {clone_path}")
             reason = f"{reason}; cleanup failed, container may still be running"
+        elif kept:
+            log(f"Bug {ref}: clone {clone_path} kept with unsaved work; not retrying")
+            reason = f"{reason}; clone kept with unsaved work"
 
-        if cleaned and attempts < MAX_LAUNCH_ATTEMPTS:
+        if cleaned and not kept and attempts < MAX_LAUNCH_ATTEMPTS:
             log(f"Launch attempt {attempts}/{MAX_LAUNCH_ATTEMPTS} failed for bug {ref}, will retry")
             self.sm.update_bug(ref, status="queued", launchAttempts=attempts, **extra)
         else:
@@ -1064,6 +1180,10 @@ def main():
     )
     state_dir = os.environ.get("ORCHESTRATE_STATE_DIR", "/tmp")
     base_branch = os.environ.get("BASE_BRANCH", "main")
+
+    # Container mode: refuse before any clone exists when the containers
+    # could not push (#309).
+    exit_without_push_access()
 
     orchestrator = Orchestrator(
         concurrency, bugs_file, script_dir, state_dir, base_branch,

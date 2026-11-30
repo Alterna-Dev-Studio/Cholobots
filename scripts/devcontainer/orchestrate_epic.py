@@ -40,6 +40,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -761,6 +762,53 @@ def detect_transient_exit(log_file, now=None):
     else:
         not_before = now + timedelta(seconds=transient_backoff_seconds())
     return True, format_utc(not_before)
+
+
+PUSH_ACCESS_HINT = (
+    "Export CHOLOBOTS_CONTAINER_GH_TOKEN (direnv, dev-env vault) or load a GitHub key "
+    "into ssh-agent (ssh-add), or re-invoke with --worktrees."
+)
+
+
+def container_push_access_problem(env=None, run=subprocess.run):
+    """Return None when containers will be able to push, else a one-line reason.
+
+    Access is CHOLOBOTS_CONTAINER_GH_TOKEN (non-empty), or an ssh-agent at
+    SSH_AUTH_SOCK holding at least one identity: `ssh-add -l` exits 0 with
+    keys, 1 for an empty agent and 2 when it cannot be reached. A live socket
+    alone is not enough (#309). Neither the token nor the key list is logged.
+    """
+    env = os.environ if env is None else env
+    if env.get("CHOLOBOTS_CONTAINER_GH_TOKEN", "").strip():
+        return None
+    sock = env.get("SSH_AUTH_SOCK", "")
+    try:
+        is_socket = bool(sock) and stat.S_ISSOCK(os.stat(sock).st_mode)
+    except OSError:
+        is_socket = False
+    if not is_socket:
+        return "no CHOLOBOTS_CONTAINER_GH_TOKEN and no ssh-agent socket"
+    try:
+        result = run(["ssh-add", "-l"], env=dict(env), capture_output=True,
+                     text=True, timeout=10)
+    except FileNotFoundError:
+        return "no CHOLOBOTS_CONTAINER_GH_TOKEN, and ssh-add is not installed to query the ssh-agent"
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return f"no CHOLOBOTS_CONTAINER_GH_TOKEN, and the ssh-agent could not be queried ({type(exc).__name__})"
+    if result.returncode == 0:
+        return None
+    if result.returncode == 1:
+        return f"no CHOLOBOTS_CONTAINER_GH_TOKEN, and the ssh-agent at {sock} has no identities"
+    return f"no CHOLOBOTS_CONTAINER_GH_TOKEN, and the ssh-agent at {sock} could not be reached (ssh-add exit {result.returncode})"
+
+
+def exit_without_push_access():
+    """Container-mode preflight: exit 3 before any clone or container exists
+    when the containers would have no way to push."""
+    problem = container_push_access_problem()
+    if problem:
+        log(f"ERROR: containers would have no GitHub push access: {problem}. {PUSH_ACCESS_HINT}")
+        sys.exit(3)
 
 
 class HostRepoBaseMixin:
@@ -2291,6 +2339,10 @@ def main():
     state_dir = os.environ.get("ORCHESTRATE_STATE_DIR", "/tmp")
     base_branch = os.environ.get("BASE_BRANCH", "main")
     repo_root = os.environ.get("ORCHESTRATE_REPO_ROOT")
+
+    # A dry run launches containers but never pushes, so it needs no credential.
+    if not dry_run:
+        exit_without_push_access()
 
     orchestrator = Orchestrator(
         epic_ref, concurrency, stories_file, script_dir, state_dir, base_branch,
