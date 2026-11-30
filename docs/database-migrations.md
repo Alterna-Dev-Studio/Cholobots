@@ -15,7 +15,7 @@ Merged migration files are never edited, renamed or deleted; fix forward with a 
 
 ## 2. What a migration must include
 
-Everything the change needs, not only DDL: tables, columns, indexes, constraints, RLS (`enable row level security`, `create policy`), grants, views (`chisme_dashboard_contacts` is a view the dashboards update with the publishable key), functions and triggers.
+Everything the change needs, not only DDL: tables, columns, indexes, constraints, RLS (`enable row level security`, `create policy`), grants, views (`chisme_dashboard_contacts` is a view the dashboards update with the publishable key; a new view the dashboards read needs `with (security_invoker = true)` and grants narrowed to what the pages use, or it bypasses RLS, see bug #193), functions and triggers.
 
 - Always write `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` explicitly on every new table. The baseline dump contains `public.rls_auto_enable()` but not the event trigger that calls it, so tables created locally do not get RLS automatically while the hosted project probably does. Do not rely on it.
 - Read `db diff` output before committing it: check that it captured policies, grants and view definitions, and add by hand what it missed.
