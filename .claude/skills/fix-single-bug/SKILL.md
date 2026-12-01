@@ -1,6 +1,6 @@
 ---
 name: fix-single-bug
-description: Fix a single bug from Taiga on its own branch off upstream/main, creating a PR. Used by the fully-fix-bugs orchestrator.
+description: Fix a single bug from Taiga on its own branch off upstream/main, opening a draft PR at branch creation and marking it ready at the end. Used by the fully-fix-bugs orchestrator.
 argument-hint: "<bug-ref> [--mark-done-on-merge]"
 allowed-tools:
   - mcp__taiga-py__*
@@ -28,7 +28,7 @@ allowed-tools:
 
 # Fix Single Bug $ARGUMENTS
 
-Fix a single bug on its own branch off `upstream/main`, with TDD where the code is testable, and open a PR inside Heaven's repo (`MrsBohemian/Cholobots`). This skill is used by the `fully-fix-bugs` orchestrator. It sets the Taiga issue to `In progress` while fixing and to `Ready for review` once the PR is up; the orchestrator does the rest (monitoring, remediation, assignment, escalation) after PR monitoring.
+Fix a single bug on its own branch off `upstream/main`, with TDD where the code is testable, and open a **draft** PR inside Heaven's repo (`MrsBohemian/Cholobots`) as soon as the branch exists, push every commit, and mark the PR ready when the fix is verified (procedure: [`../shared/early-draft-pr.md`](../shared/early-draft-pr.md)). This skill is used by the `fully-fix-bugs` orchestrator. It sets the Taiga issue to `In progress` while fixing and to `Ready for review` once the PR is ready; the orchestrator does the rest (monitoring, remediation, assignment, escalation) after PR monitoring.
 
 Repo facts: branches are pushed to `upstream` (`MrsBohemian/Cholobots`) and PRs open inside it; `origin` is only a mirror. The shell's `GH_TOKEN` cannot see that repo, so every `gh` call is `env -u GH_TOKEN gh ... --repo MrsBohemian/Cholobots`. Taiga names are in `.claude/skills/shared/taiga-project.md`.
 
@@ -45,6 +45,7 @@ Work in the current checkout, which is a git worktree when the orchestrator spaw
 1. `git fetch upstream`
 2. If the current branch is already `fix/<bug-ref>-*`, keep it (resume). Otherwise the tree must be clean; create the branch from the fetched upstream tip: `git switch -c fix/<bug-ref>-<short-slug> upstream/main`. Slug from the issue subject (lowercase, hyphens, 3-4 words max).
 3. Set the issue to `In progress`: `update_issue(project=39, ref=<bug-ref>, status="In progress")`
+4. Open (or resume) the draft PR following **Open or resume the draft** in `early-draft-pr.md`: title `fix(#<ref>): <bug subject>`, base `main`, and `--label mark-done-on-merge` iff Step 1 saw `--mark-done-on-merge` **and** the bug's plan says `**Closes on merge:** eligible` (a missing line counts as not eligible; see [`../shared/merge-side-effects.md`](../shared/merge-side-effects.md); if the repo rejects the label, open the draft without it and say so in the report). If the push or `gh pr create` fails, set the issue `Blocked` with the `escalation-needed` tag (`update_issue(project=39, ref=<bug-ref>, status="Blocked", tags=[<existing...>, "escalation-needed"])`), assign it to `"Jon Roberts"` (`assign_item`), report the error text and stop, before any investigation.
 
 ## Step 3: Investigate and fix
 
@@ -61,6 +62,8 @@ If there is **no** implementation plan, follow the systematic debugging process:
 Keep the root `CLAUDE.md` gotchas in mind: several `on_message` listeners consume replies, in-memory sessions never expire, the Supabase client is synchronous, and the attachment gate whitelists commands.
 
 ## Step 4: Implement with tests
+
+Every commit made here (a failing regression test, the fix) is followed by **Push after every commit** in `early-draft-pr.md`.
 
 Follow [docs/testing-workflow.md](../../../docs/testing-workflow.md) and [docs/testing-conventions.md](../../../docs/testing-conventions.md). Cholobots has no test suite today (story #34), so choose per fix:
 
@@ -88,7 +91,7 @@ Run, as foreground Bash calls (never `run_in_background`, `Monitor`, or end your
 Fix every failure, then re-run.
 - **If you believe a failure is unrelated to your changes**, you MUST follow the Test Failure Triage Protocol in `.claude/skills/shared/test-failure-triage.md` before dismissing it.
 
-## Step 6: Commit, push, create PR
+## Step 6: Commit, push, mark the PR ready
 
 1. Commit the changes with a descriptive message:
    ```
@@ -98,20 +101,12 @@ Fix every failure, then re-run.
    ```
    Use your own session's attribution trailer, see `.claude/skills/shared/commit-attribution.md`.
 2. Fix any failures, re-run, and re-commit.
-3. Push the branch to upstream:
-   ```
-   git push -u upstream fix/<ref>-<slug>
-   ```
+3. Push the branch (**Push after every commit**): `git push upstream HEAD`.
 4. Extract bug context from the issue details fetched in Step 1.2:
    a. **Bug description excerpt**: the first paragraph of the issue description (or the first 2-3 sentences). If the description has a `## Steps to Reproduce` or similar section, extract that separately. Keep the excerpt under ~400 characters.
    b. **Root cause**: the root cause from the implementation plan if present, otherwise one sentence from your investigation.
    c. **Reproduction steps**: brief reproduction steps from the bug description if present. Omit this subsection if not available.
-5. Create a PR:
-   ```
-   env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --base main --head <branch> --title "fix(#<ref>): <bug subject>" --body-file <body> [--label mark-done-on-merge]
-   ```
-   - No `--reviewer` and no `--head owner:` prefix; the branch lives in the same repo.
-   - Add `--label mark-done-on-merge` iff Step 1 saw `--mark-done-on-merge` **and** the bug's plan says `**Closes on merge:** eligible`. A missing line counts as not eligible. See [`../shared/merge-side-effects.md`](../shared/merge-side-effects.md). If the label is rejected by the repo, create the PR without it and say so in the report.
+5. Write the body below to a file and mark the draft ready following **Mark ready** in `early-draft-pr.md` (`gh pr edit --body-file`, `gh pr ready`, confirm `isDraft` is `false`). No `--reviewer`. The label was decided when the draft opened (Step 2.4). A branch that has no PR yet (a manual run on an older branch) takes the non-draft fallback, section 6 of that file, with `gh pr create --base main --head <branch> --title "fix(#<ref>): <bug subject>" --body-file <body> [--label mark-done-on-merge]` under the same label rule.
    - Body format:
      ```
      Fixes bug [#<ref>](https://backlog.growthgarage.org/project/cholo-bots/issue/<ref>)
@@ -141,7 +136,7 @@ Fix every failure, then re-run.
 6. Mark the issue ready for review: `update_issue(project=39, ref=<ref>, status="Ready for review")`.
 7. Add the PR link to the Taiga bug as a comment:
    `add_comment(project=39, ref=<ref>, text="PR: https://github.com/MrsBohemian/Cholobots/pull/<pr_number>", entity_type="issue")`
-8. Run the Codex review on the new PR following `.claude/skills/shared/codex-review.md`. A review failure is reported, not fatal; continue with the remaining steps.
+8. Run the Codex review on the now-ready PR following `.claude/skills/shared/codex-review.md`. A review failure is reported, not fatal; continue with the remaining steps.
 
 ## Step 7: Report
 

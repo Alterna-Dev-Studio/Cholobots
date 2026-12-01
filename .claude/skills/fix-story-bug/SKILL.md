@@ -27,7 +27,7 @@ allowed-tools:
 
 # Fix Story Bug $ARGUMENTS
 
-Fix a single bug found during manual testing, creating a sub-PR that targets a feature branch (not `main`). Regression tests are automated where the code is testable; otherwise manual test steps go on the Taiga issue.
+Fix a single bug found during manual testing, opening a draft sub-PR that targets a feature branch (not `main`) as soon as the branch exists, pushing every commit, and marking it ready at the end (procedure: [`../shared/early-draft-pr.md`](../shared/early-draft-pr.md)). Regression tests are automated where the code is testable; otherwise manual test steps go on the Taiga issue.
 
 Repo facts: branches are pushed to `upstream` (`MrsBohemian/Cholobots`) and PRs open inside it (including this sub-PR, whose base is the feature branch); `origin` is only a mirror. Every `gh` call is `env -u GH_TOKEN gh ... --repo MrsBohemian/Cholobots`. Taiga names are in `.claude/skills/shared/taiga-project.md`.
 
@@ -54,6 +54,7 @@ Work in the current checkout (a git worktree when an orchestrator spawned you). 
    ```
    Use a short slug derived from the issue subject (lowercase, hyphens, ~3-4 words max). If you are already on a `fix/<bug-ref>-*` branch, keep it.
 2. Set the issue to `In progress`: `update_issue(project=39, ref=<bug-ref>, status="In progress")`
+3. Open (or resume) the draft sub-PR following **Open or resume the draft** in `early-draft-pr.md`: title `fix(#<ref>): <bug subject>`, base `<feature-branch>`, no label (merging a sub-PR must not close the bug; see [`../shared/merge-side-effects.md`](../shared/merge-side-effects.md)). If the push or `gh pr create` fails, set the issue `Blocked` with the `escalation-needed` tag, assign it to `"Jon Roberts"`, report the error text and stop, before any investigation.
 
 ## Step 4: Investigate and fix
 
@@ -70,6 +71,8 @@ If there is **no** implementation plan, follow the systematic debugging process:
 Keep the root `CLAUDE.md` gotchas in mind: several `on_message` listeners consume replies, in-memory sessions never expire, the Supabase client is synchronous, and the attachment gate whitelists commands.
 
 ## Step 5: Regression tests
+
+Every commit made here (a failing regression test, the fix) is followed by **Push after every commit** in `early-draft-pr.md`.
 
 Follow [docs/testing-workflow.md](../../../docs/testing-workflow.md). Choose per fix:
 
@@ -98,7 +101,7 @@ Fix every failure, then re-run.
 
 **If you believe a failure is unrelated to your changes**, you MUST follow the Test Failure Triage Protocol in `.claude/skills/shared/test-failure-triage.md` before dismissing it.
 
-## Step 7: Commit, push, create sub-PR
+## Step 7: Commit, push, mark the sub-PR ready
 
 1. Commit the changes with a descriptive message:
    ```
@@ -107,18 +110,12 @@ Fix every failure, then re-run.
    Co-Authored-By: <your session's model> <noreply@anthropic.com>"
    ```
    Use your own session's attribution trailer, see `.claude/skills/shared/commit-attribution.md`.
-2. Push the sub-branch to upstream:
-   ```
-   git push -u upstream fix/<slug>-<ref>
-   ```
+2. Push the sub-branch (**Push after every commit**): `git push upstream HEAD`.
 3. Extract bug context from the issue details fetched in Step 2:
    a. **Bug description excerpt**: first paragraph of the issue description (or the first 2-3 sentences), under ~400 characters. If it has a `## Steps to Reproduce` or similar section, extract that separately.
    b. **Root cause**: from the implementation plan if present, otherwise one sentence from your investigation.
    c. **Reproduction steps**: brief steps from the bug description if present. Omit if not available.
-4. Create a sub-PR targeting the **feature branch** (not `main`):
-   ```
-   env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --base <feature-branch> --head <branch> --title "fix(#<ref>): <bug subject>" --body-file <body>
-   ```
+4. Write the body below to a file and mark the draft sub-PR (base: the **feature branch**, not `main`) ready following **Mark ready** in `early-draft-pr.md` (`gh pr edit --body-file`, `gh pr ready`, confirm `isDraft` is `false`). A branch with no PR yet takes the non-draft fallback, section 6 of that file, with `gh pr create --base <feature-branch> --head <branch> --title "fix(#<ref>): <bug subject>" --body-file <body>`.
    - No `--reviewer`. Add no merge-side-effect label. The bug is verified through `Ready for test` (Step 8), so merging this sub-PR must not close it. See [`../shared/merge-side-effects.md`](../shared/merge-side-effects.md).
    - Body format:
      ```
@@ -148,7 +145,7 @@ Fix every failure, then re-run.
    Never include empty subsections. If reproduction steps are not available, omit the **Reproduction:** line entirely.
 5. Add the sub-PR link to the Taiga bug as a comment:
    `add_comment(project=39, ref=<ref>, text="Sub-PR: <full PR URL>", entity_type="issue")`
-6. Run the Codex review on the new PR following `.claude/skills/shared/codex-review.md`. A review failure is reported, not fatal; continue with the remaining steps.
+6. Run the Codex review on the now-ready PR following `.claude/skills/shared/codex-review.md`. A review failure is reported, not fatal; continue with the remaining steps.
 
 ## Step 8: Update Taiga
 

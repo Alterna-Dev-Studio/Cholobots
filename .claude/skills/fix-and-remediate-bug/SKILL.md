@@ -66,13 +66,16 @@ Write the initial state file at `/tmp/fix-and-remediate-<ref>.json`:
   "phase": "fixing",
   "ref": <ref>,
   "prNumber": null,
+  "draftPrNumber": null,
   "branch": null,
   "buildFailureCount": 0,
   "escalationReason": null
 }
 ```
 
-Every later "update state to `{...}`" below sets only the named fields; keep the rest (`ref`, `prNumber`, `branch`), because `/parallel-fix-bugs` reads them from this file.
+`draftPrNumber` is the draft PR opened at branch creation (Step 2b); `prNumber` stays null until the PR is marked ready (Step 2f), because the orchestrators read a non-terminal phase with a `prNumber` as an escalated reviewable PR. See [`../shared/early-draft-pr.md`](../shared/early-draft-pr.md).
+
+Every later "update state to `{...}`" below sets only the named fields; keep the rest (`ref`, `prNumber`, `draftPrNumber`, `branch`), because `/parallel-fix-bugs` reads them from this file.
 
 ## Step 1b: GitHub push-access preflight
 
@@ -96,8 +99,9 @@ If the issue is already `Closed` or `Rejected`, update state to `{"phase": "alre
 Never create `.claude/worktrees/...` here: the orchestrator already provided the checkout (a worktree in worktree mode; in container mode the clone itself, whose `upstream` remote points at `MrsBohemian/Cholobots`).
 
 1. `git fetch upstream <base>` (a single-branch clone only tracks the branch it was cloned from, so name it)
-2. If the current branch is already `fix/<ref>-*`, keep it (resume). Otherwise create the branch from the fetched tip: `git switch -c fix/<ref>-<short-slug> upstream/<base>` (slug from the issue subject, 3-4 words).
+2. If the current branch is already `fix/<ref>-*`, keep it (resume). Otherwise resume an upstream-only `fix/<ref>-*` branch (a relaunched container clone) or create the branch from the fetched tip, per **Open or resume the draft** in [`../shared/early-draft-pr.md`](../shared/early-draft-pr.md): `git switch -c fix/<ref>-<short-slug> upstream/<base>` (slug from the issue subject, 3-4 words).
 3. Set the issue to `In progress`: `update_issue(project=39, ref=<ref>, status="In progress")`
+4. Open or resume the draft PR following **Open or resume the draft** in `early-draft-pr.md`: title `fix(#<ref>): <bug subject>`, base `<base>`, and `--label mark-done-on-merge` iff the bug's plan says `**Closes on merge:** eligible` (a missing line counts as not eligible; this skill runs only under the unattended `/parallel-fix-bugs`, so it needs no flag to opt in; see [`../shared/merge-side-effects.md`](../shared/merge-side-effects.md); if the repo rejects the label, open the draft without it). Write `draftPrNumber` and `branch` to the state file. If the push or `gh pr create` fails, update state to `{"phase": "escalated", "escalationReason": "cannot push or open draft PR: <first line of stderr>"}` and go to Step 4, before any investigation.
 
 ### 2c. Investigate and fix
 
@@ -129,27 +133,23 @@ Run as foreground Bash calls (never `run_in_background`, `Monitor`, or end your 
 
 Fix every failure, then re-run. For a failure you believe is unrelated, follow `.claude/skills/shared/test-failure-triage.md`.
 
-### 2f. Commit, push, create PR
+Every commit made while implementing (a failing regression test, the fix) is followed by **Push after every commit** in `early-draft-pr.md`; do not hold commits back for Step 2f.
 
-1. Commit the changes:
+### 2f. Finish the PR
+
+1. Commit any last change:
    ```
    git commit -m "fix(#<ref>): <description>
 
    Co-Authored-By: <your session's model> <noreply@anthropic.com>"
    ```
    Use your own session's attribution trailer, see `.claude/skills/shared/commit-attribution.md`.
-2. Push the branch to upstream: `git push -u upstream fix/<ref>-<slug>`
-3. Create a PR:
-   ```
-   env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --base <base> --head <branch> --title "fix(#<ref>): <bug subject>" --body-file <body> [--label mark-done-on-merge]
-   ```
-   - Always pass `--head <branch>`: in a `launch.sh` clone `git push` may record no tracking ref, and `gh pr create` without `--head` then fails.
-   - Add `--label mark-done-on-merge` iff the bug's plan says `**Closes on merge:** eligible` (a missing line counts as not eligible). This skill runs only under the unattended `/parallel-fix-bugs`, so it needs no flag to opt in. See [`../shared/merge-side-effects.md`](../shared/merge-side-effects.md). If the repo rejects the label, create the PR without it.
+2. Push it (**Push after every commit**), then mark the draft ready following **Mark ready** in `early-draft-pr.md` (`gh pr edit --body-file`, then `gh pr ready`, then confirm `isDraft` is `false`). The labels were added when the draft opened (Step 2b.4).
    - Body: same format as fix-single-bug (Bug context, Fix summary, Regression tests; for manual-only fixes list the manual test steps posted on the issue). Issue links use `https://backlog.growthgarage.org/project/cholo-bots/issue/<ref>`.
-4. Mark the issue ready for review: `update_issue(project=39, ref=<ref>, status="Ready for review")`.
-5. Add the PR link to the Taiga bug as a comment:
+3. Mark the issue ready for review: `update_issue(project=39, ref=<ref>, status="Ready for review")`.
+4. Add the PR link to the Taiga bug as a comment:
    `add_comment(project=39, ref=<ref>, text="PR: https://github.com/MrsBohemian/Cholobots/pull/<pr_number>", entity_type="issue")`
-6. Run the Codex review on the new PR following `.claude/skills/shared/codex-review.md`. A review failure is reported, not fatal; continue with the remaining steps.
+5. Run the Codex review on the now-ready PR following `.claude/skills/shared/codex-review.md`. A review failure is reported, not fatal; continue with the remaining steps.
 
 ### 2g. Update state
 
@@ -159,13 +159,14 @@ Update `/tmp/fix-and-remediate-<ref>.json`:
   "phase": "pr-created",
   "ref": <ref>,
   "prNumber": <pr_number>,
+  "draftPrNumber": <pr_number>,
   "branch": "<branch>",
   "buildFailureCount": 0,
   "escalationReason": null
 }
 ```
 
-If no PR was created (agent failed), update state to `{"phase": "escalated", "escalationReason": "failed to create PR"}` and go to Step 4.
+`prNumber` is set here, after `gh pr ready` succeeded, and equals `draftPrNumber`. If the PR could not be marked ready, leave `prNumber` null, update state to `{"phase": "escalated", "escalationReason": "failed to mark PR ready"}` and go to Step 4.
 
 ## Step 3: Remediate the PR
 
@@ -269,14 +270,14 @@ Unexpected error from the remediation script.
 
 1. Re-read the issue, then set the status and tag: `update_issue(project=39, ref=<ref>, status="Blocked", tags=[<existing...>, "escalation-needed"])` (`tags` replaces the whole list).
 2. Assign the issue to Jon: `assign_item(project=39, ref=<ref>, username="Jon Roberts", entity_type="issue")`
-3. If a PR exists, post a comment: `env -u GH_TOKEN gh pr comment <prNumber> --repo MrsBohemian/Cholobots --body "Escalating to @bigjonroberts: <escalationReason>. Manual intervention needed."` and mirror it with `add_comment(project=39, ref=<ref>, text=..., entity_type="issue")`.
+3. If a PR exists (`prNumber`, or else `draftPrNumber`), leave it open and post the comment from **Escalate with the draft open** in `early-draft-pr.md` (`env -u GH_TOKEN gh pr comment <n> --repo MrsBohemian/Cholobots --body "Escalating to @bigjonroberts: <escalationReason>. Partial work is on this draft."`; for an already-ready PR say "Manual intervention needed." instead of the draft sentence) and mirror it with `add_comment(project=39, ref=<ref>, text=..., entity_type="issue")`.
 
 ## Step 5: Report
 
 Return:
 - Bug ref and subject
 - Final phase (complete or escalated)
-- PR number and URL (if created)
+- PR number and URL (if created); when the run escalated before the PR was marked ready, the draft PR number and URL
 - Codex review result (the `REVIEW_POSTED`/`REVIEW_SKIPPED` line, if a PR was created)
 - Root cause (one sentence, if fixed)
 - Escalation reason (if escalated)
