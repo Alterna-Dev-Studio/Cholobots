@@ -566,7 +566,7 @@ def discover_epic_prs(epic_ref, project_id=39):
     deps = read_epic_dependencies(epic_ref, project_id)
 
     rc, stdout, stderr = run_cmd(
-        gh_cmd(f"pr list --state open --json number,title,headRefName,body --limit {EPIC_PR_LIST_LIMIT}"),
+        gh_cmd(f"pr list --state open --json number,title,headRefName,body,isDraft --limit {EPIC_PR_LIST_LIMIT}"),
         check=False,
     )
     if rc != 0:
@@ -619,6 +619,14 @@ def discover_epic_prs(epic_ref, project_id=39):
                 f"which to merge. Close the ones that are superseded, or re-run with "
                 f"explicit PR numbers."
             )
+
+    drafts = [pr for pr in matched if pr.get("isDraft")]
+    if drafts:
+        named = ", ".join(f"story #{pr['_story_ref']}'s PR #{pr['number']}" for pr in drafts)
+        raise RuntimeError(
+            f"{named} {'is a draft' if len(drafts) == 1 else 'are drafts'} (work in progress "
+            f"or escalated); finish it, close it, or re-run with explicit PR numbers."
+        )
 
     for ref in sorted(refs - {pr["_story_ref"] for pr in matched}):
         # Normal: the story already merged, or has not been started.
@@ -1946,9 +1954,10 @@ def main():
             # Fetch PR details from GitHub
             prs = []
             lookup_failures = []
+            drafts = []
             for pr_num in args.pr_numbers:
                 rc, stdout, stderr = run_cmd(
-                    gh_cmd(f"pr view {pr_num} --json number,title,headRefName,baseRefName,state,url,body"),
+                    gh_cmd(f"pr view {pr_num} --json number,title,headRefName,baseRefName,state,url,body,isDraft"),
                     check=False,
                 )
                 if rc != 0:
@@ -1964,6 +1973,9 @@ def main():
                 if pr_data.get("state") != "OPEN":
                     log(f"PR #{pr_num} is {pr_data.get('state', 'unknown')} — skipped")
                     continue
+                if pr_data.get("isDraft"):
+                    drafts.append(pr_num)
+                    continue
                 prs.append({
                     "number": pr_data["number"],
                     "title": pr_data["title"],
@@ -1978,6 +1990,16 @@ def main():
                     "Could not look up requested PR(s) "
                     + ", ".join(f"#{n}" for n in lookup_failures)
                     + "; refusing to start a partial train"
+                )
+                sys.exit(EXIT_ERROR)
+            if drafts:
+                # Fail closed rather than skip: skipping a stack member would
+                # merge its children without it.
+                log(
+                    "PR(s) "
+                    + ", ".join(f"#{n}" for n in drafts)
+                    + " are drafts (work in progress or escalated); "
+                    "mark them ready or leave them out"
                 )
                 sys.exit(EXIT_ERROR)
         else:
