@@ -2,7 +2,6 @@
 # ABOUTME: Fakes launch.sh, prepare-clone.sh, exec.sh, exec-skill.sh, teardown.sh and docker, so no Docker, network or hosted service is touched.
 import json
 import os
-import shutil
 import shlex
 import signal
 import subprocess
@@ -122,15 +121,18 @@ def tmp_env(tmp_path, monkeypatch):
     )
     (mock_bin / "docker").chmod(0o755)
     # Fake gh: grants push to the push-access check and reports every PR as
-    # ready for review without reaching GitHub; every other gh call goes to the
-    # real gh, as before.
-    real_gh = shutil.which("gh") or "false"
+    # ready for review, without reaching GitHub. Any other gh call is recorded
+    # and fails, and the fixture teardown fails the test, so a new gh call in
+    # the orchestrators cannot silently reach the real repo.
+    gh_unhandled = tmp_path / "gh-unhandled.log"
     (mock_bin / "gh").write_text(
         '#!/usr/bin/env bash\n'
         '[[ "$1" == "api" && "$3" == "--jq" && "$4" == ".permissions.push" ]] && { echo true; exit 0; }\n'
         # The draft check on a finished story's PR: always ready for review.
         '[[ "$1" == "pr" && "$2" == "view" && "$*" == *"--json isDraft"* ]] && { echo false; exit 0; }\n'
-        f'exec "{real_gh}" "$@"\n'
+        f'echo "$*" >> "{gh_unhandled}"\n'
+        'echo "fake gh: unhandled call: $*" >&2\n'
+        'exit 97\n'
     )
     (mock_bin / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{mock_bin}{os.pathsep}{os.environ['PATH']}")
@@ -167,7 +169,9 @@ def tmp_env(tmp_path, monkeypatch):
         "exec_log": str(exec_log),
         "tmp_path": str(tmp_path),
     }
-    return env
+    yield env
+    unhandled = gh_unhandled.read_text() if gh_unhandled.exists() else ""
+    assert not unhandled, f"orchestrator made gh calls the fake does not answer:\n{unhandled}"
 
 
 def run_orchestrator(tmp_env, stories_file, concurrency=2, epic_ref="99999",
