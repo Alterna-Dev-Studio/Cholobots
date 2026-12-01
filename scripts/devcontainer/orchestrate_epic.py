@@ -1796,7 +1796,10 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 self._finish_story(story, "error", pr, outcome_label="no_pr_created", draft_pr=draft_pr)
             else:
                 # Transient error (e.g., process crashed): reset to queued for retry
-                if self._requeue_after_teardown(story, pid=None):
+                # Keep the early draft's number across the requeue: the relaunch
+                # resumes that draft, and the parent state is its only record.
+                keep = {} if draft_pr == "none" else {"draftPrNumber": self._pr_number_value(ref, draft_pr)}
+                if self._requeue_after_teardown(story, pid=None, **keep):
                     log(f"Story {ref} reset to queued")
 
         # Check launching stories

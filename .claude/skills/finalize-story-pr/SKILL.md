@@ -72,7 +72,7 @@ Run each as a foreground Bash call with `timeout: 600000`, wrapped in `timeout 5
 
 ## Step 3: Push and create PR
 
-1. Push the branch (a safety net; the task loop already pushed each commit): `git -C <wt> push -u upstream <branch-name>`. Then look for the draft the orchestration skill opened: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <branch-name> --state open --json number,isDraft --jq '.[0]'`. Call a hit `<existing-pr>`; no output means none ([`../shared/early-draft-pr.md`](../shared/early-draft-pr.md)).
+1. Push the branch (a safety net; the task loop already pushed each commit): `git -C <wt> push -u upstream <branch-name>`. Then look for the draft the orchestration skill opened: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <branch-name> --state open --json number,isDraft --jq '.[0] // empty'`. Call a hit `<existing-pr>`; no output means none ([`../shared/early-draft-pr.md`](../shared/early-draft-pr.md)).
 2. Fetch the story: `get_story(project=39, ref=<story-ref>)` for subject, description and tags.
 3. Extract story context from the description for the PR body:
    a. **Overview**: the text between `### Overview` and the next `###` heading (2 to 3 sentences). If absent, the first paragraph after a `---` separator; if neither exists, the story subject.

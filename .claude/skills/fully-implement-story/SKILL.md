@@ -92,7 +92,7 @@ If either fails, `escalate("no GitHub push access: <which check failed and its f
 1. Recover the state. If `/tmp/fully-implement-<ref>.json` exists, read it and do not overwrite it. If it does not (the machine was restarted; the worktree or branch survived), rebuild it from git and Taiga:
    - `git fetch upstream`, then `featureBranch`: `git branch -a --format='%(refname:short)' | grep -E '^(upstream/)?feature/<ref>-'`, dropping a leading `upstream/`. The anchored match matters for the reasons given in 1c.
    - `worktreePath`: the path `git worktree list --porcelain` shows for `featureBranch`, or null.
-   - Look up any existing PR once: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <featureBranch> --state all --json number,baseRefName,isDraft,state --jq '.[0]'` (null if none).
+   - Look up any existing PR once: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <featureBranch> --state all --json number,baseRefName,isDraft,state --jq '.[0] // empty'` (null if none).
    - `baseBranch`: the PR's `baseRefName` if a PR was found (it survives a relaunch that passes only `<ref>`); otherwise `<base-branch>` from Step 0.
    - `prNumber`: the PR's `number` when it is `OPEN` and not a draft (or merged or closed), else null. `draftPrNumber`: the PR's `number` when it is an `OPEN` draft, else null.
    - `tasksCompleted` / `tasksTotal`: from `scripts/taiga-story.sh <ref> 39 --with-tasks`; tasks with `status == 62` (`Closed`) are done. Open tasks whose description has a `## Gate` section (`get_task(project=39, ref=<task-ref>)`) also count as done (see [`../shared/merge-side-effects.md`](../shared/merge-side-effects.md)).
@@ -175,7 +175,7 @@ Update state file: `testReviewComplete = true`.
 ## Step 3: Finalize PR
 
 1. **Spawn a fresh `senior-software-developer` agent** (`run_in_background: false`) with the prompt: `"Work only in <wt>. Finalize the PR for story #<ref> on branch <branch-name>. Follow the finalize-story-pr skill instructions with arguments '<ref> <branch-name> <base-branch>'. Never cd to the main checkout, check out another branch, run git reset --hard or git stash."`
-2. **When the agent returns**, read the PR from GitHub rather than the report: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <branch-name> --state open --json number,isDraft --jq '.[0]'`. None → `escalate("finalize-story-pr created no PR")`. `isDraft` true → `escalate("finalize-story-pr left PR #<n> in draft")`.
+2. **When the agent returns**, read the PR from GitHub rather than the report: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <branch-name> --state open --json number,isDraft --jq '.[0] // empty'`. None → `escalate("finalize-story-pr created no PR")`. `isDraft` true → `escalate("finalize-story-pr left PR #<n> in draft")`.
 3. Update state file: `phase = "monitoring"`, `prNumber = <number>` (equal to `draftPrNumber` when the draft was marked ready), `prCreatedAt = <now>`.
 
 ## Step 3b: Rebase check

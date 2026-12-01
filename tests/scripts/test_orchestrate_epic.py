@@ -3709,6 +3709,20 @@ class TestSuccessOutcomeWithDraftPr:
         assert "COMPLETED:101:escalated:none" in out
         assert "DRAFT_PR:101:42" in out
 
+    def test_resume_requeue_keeps_the_draft_pr_number(self, tmp_path, monkeypatch):
+        """A worker that died after opening its draft (no terminal phase) is requeued; the
+        parent state must keep the draft number, since the worker state file is deleted."""
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "implementing", "prNumber": None, "draftPrNumber": 42},
+                          draft=True)
+        monkeypatch.setattr(orch, "_teardown", lambda *a, **k: True)
+
+        orch._resume()
+
+        story = orch.sm.get_story(101)
+        assert story["status"] == "queued"
+        assert story["draftPrNumber"] == 42
+
     def test_handed_off_with_draft_pr_escalates(self, tmp_path, monkeypatch):
         orch = self._orch(tmp_path, monkeypatch,
                           {"phase": "monitoring", "prNumber": 42}, draft=True)

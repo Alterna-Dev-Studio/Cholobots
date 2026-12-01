@@ -2272,6 +2272,20 @@ class TestCompleteWithDraftPrEscalates:
         assert bug["prNumber"] is None
         assert bug["draftPrNumber"] == 42
 
+    def test_resume_requeue_keeps_the_draft_pr_number(self, tmp_path, monkeypatch):
+        """A worker that died after opening its draft (no terminal phase) is requeued; the
+        parent state must keep the draft number, since the worker state file is deleted."""
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "implementing", "prNumber": None, "draftPrNumber": 42},
+                          draft=True)
+        monkeypatch.setattr(orch, "_hold_kept_clone", lambda ref: False)
+
+        orch._resume()
+
+        bug = orch.sm.get_bug(101)
+        assert bug["status"] == "queued"
+        assert bug["draftPrNumber"] == 42
+
     def test_resume_reports_the_draft_pr_outcome_label(self, tmp_path, monkeypatch, capsys):
         orch = self._orch(tmp_path, monkeypatch,
                           {"phase": "complete", "prNumber": 42}, draft=True)

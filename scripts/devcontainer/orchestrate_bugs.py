@@ -859,12 +859,16 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 self.sm.update_bug(
                     ref,
                     status="error", outcome="no_pr_created",
-                    completedAt=utcnow_iso(), pid=None,
+                    completedAt=utcnow_iso(), pid=None, draftPrNumber=draft_pr,
                 )
                 self._teardown_finished(ref, bug["clonePath"], "no_pr_created")
                 emit(f"COMPLETED:{ref}:error:{pr}")
-            elif self._requeue_after_teardown(ref, bug["clonePath"], pid=None):
-                log(f"Bug {ref} reset to queued")
+            else:
+                # Keep the early draft's number across the requeue: the relaunch
+                # resumes that draft, and the parent state is its only record.
+                keep = {} if draft_pr is None else {"draftPrNumber": draft_pr}
+                if self._requeue_after_teardown(ref, bug["clonePath"], pid=None, **keep):
+                    log(f"Bug {ref} reset to queued")
 
         for bug in list(self.sm.bugs_with_status("launching")):
             ref = bug["ref"]
