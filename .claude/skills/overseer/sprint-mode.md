@@ -84,6 +84,9 @@ Steps) for:
 - an **issue** whose live status carries **`is_closed: true`** — match by the flag, never by
   remembered names or ids (`Closed` and `Rejected` today, but the flag is the contract).
 
+Every row recorded `external-complete` (story or issue) gets its `prNumber`/`featureBranch` from
+`batch-loop.md`'s **Prerequisite PR lookup**, run here at enumeration, before S3.
+
 ## S3: Discover and confirm the wiki page
 
 There is no mechanical milestone → wiki mapping, so the page is **discovered and confirmed**,
@@ -153,15 +156,9 @@ Sprint items **absent from the diagram** are ordered LAST and flagged "no diagra
   branch), set `baseBranch` to the PR's live base, `main` after a retarget, and pass that; never
   pass a recorded base whose branch may be gone. `fix-single-bug` escalates on a base mismatch
   rather than guess.
-- **Resolve a skipped prerequisite's PR metadata before base selection.** An upstream recorded
-  `external-complete` in S2.6 (a story at `Done`, `Ready for review` or `Ready for test`, or an
-  issue with a closed status) has no `prNumber` or `featureBranch` yet. Before choosing a bug's
-  base, look them up for **every** such story and issue prerequisite, not only `Ready for review`,
-  with `epic-mode.md` E1 step 3's lookup (the `PR:` comment on the story or issue, else
-  `gh pr list --search "<ref> in:title"`, then
-  `gh pr view <n> --json headRefName,baseRefName,mergedAt`); an unmerged result supplies the
-  `featureBranch`, and no PR found means no usable branch, so treat that bug as having an
-  unsatisfiable base and escalate it rather than spawn it on `main`.
+- An `external-complete` upstream's `prNumber`/`featureBranch` come from S2.6's **Prerequisite PR
+  lookup**. An upstream with no PR counts as merged per `batch-loop.md`'s **Base selection**, so the
+  bug is spawned with `'<ref>'` on `main`, not escalated.
 
 Each selected item drops into the **existing per-item lifecycle unchanged**, with its own Gate A /
 Gate B and its own `~/.local/state/overseer/cholobots-<kind>-<ref>.json`:
@@ -186,7 +183,9 @@ Same parameters as S4; the pause writes `phase: "paused"` to
 A per-item outcome table **with a `kind` column**, including `external-complete` and "no diagram
 node" rows and, after an Idle exit, every blocked `pending` row with its `blockedOn` (the sprint
 hand-off, `batch-loop.md` **Idle exit**); the chosen wiki page and its coverage; the fallback announcement if one fired; and any
-state-file-loss gap; and every `filedItems` entry with the `spawnCount`. An item closes on
+state-file-loss gap; each no-PR upstream treated as merged ("#<ref>: no PR found, treated as merged;
+dependents based on main"); each hold the **Prerequisite PR lookup** set in `blockedOn`; and every
+`filedItems` entry with the `spawnCount`. An item closes on
 evidence ([`run-discipline.md`](run-discipline.md)); the milestone's own status is Jon's call.
 
 ## State file
@@ -248,7 +247,7 @@ conflict the per-item file plus live Taiga win over the sprint file. `batch-loop
 `~/.local/state/overseer/cholobots-sprint-<milestoneId>.json` as the batch file and `sprint <milestoneId>` as the batch
 resume ref. An item may legitimately sit in **both** an epic batch and a sprint batch — the guard
 reports both paths. On resume, reconcile first: re-enumerate both kinds (for issues, re-run the selector with the persisted `issueFilters.rawFlags`, never the bare `sprint <milestoneId>` set), re-fetch live statuses per
-type, and re-parse the recorded wiki page (`wikiSlug`) rather than re-running discovery.
+type, re-run S2.6's **Prerequisite PR lookup** for every `external-complete` row, and re-parse the recorded wiki page (`wikiSlug`) rather than re-running discovery.
 
 ## Known limitations
 
