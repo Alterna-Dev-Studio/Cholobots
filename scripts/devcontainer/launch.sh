@@ -4,9 +4,22 @@
 set -euo pipefail
 
 usage() {
-    echo "Usage: launch.sh <path> [<branch>] [--worktree [<base>]]" >&2
+    echo "Usage: launch.sh <path> [<branch>] [--worktree [<base>]] [--require-push-access]" >&2
     exit 1
 }
+
+# --require-push-access (the orchestrators) turns every GitHub credential
+# problem into exit 4 before any agent starts; without it they are warnings.
+REQUIRE_PUSH_ACCESS=0
+ARGS=()
+for arg in "$@"; do
+    if [ "$arg" = "--require-push-access" ]; then
+        REQUIRE_PUSH_ACCESS=1
+    else
+        ARGS+=("$arg")
+    fi
+done
+set -- ${ARGS[@]+"${ARGS[@]}"}
 
 [ "$#" -ge 1 ] || usage
 PATH_ARG="$1"
@@ -89,10 +102,13 @@ if ! command -v jq &>/dev/null; then
     exit 1
 fi
 
-# Token pushed into the container for GitHub access. Deliberately not the host
-# GH_TOKEN: that token cannot write to MrsBohemian/Cholobots and is broader than
-# a container needs. Empty means ssh-agent forwarding (or no push access).
-CONTAINER_TOKEN="${CHOLOBOTS_CONTAINER_GH_TOKEN:-}"
+# Token the container uses for gh and git pushes: CHOLOBOTS_CONTAINER_GH_TOKEN
+# when set (a narrower token), else the host GH_TOKEN, passed through
+# containerEnv as in you-thon's devcontainer. A token is the only credential:
+# ssh can push but gh needs a token to open a PR, so no ssh-agent is forwarded.
+CONTAINER_TOKEN="${CHOLOBOTS_CONTAINER_GH_TOKEN:-${GH_TOKEN:-}}"
+GH_REPO="${GH_REPO:-MrsBohemian/Cholobots}"
+NO_PUSH_ACCESS_EXIT=4
 
 # Maps a GitHub SSH remote URL to its HTTPS form; other URLs pass through.
 to_https() {
@@ -134,16 +150,12 @@ if [ ! -e "$PATH_ARG" ]; then
             rm -rf "$PATH_ARG"
             exit 1
         fi
-        # Point origin and upstream at GitHub so pushes work from the container.
-        # SSH URLs become HTTPS only with a container token: a token cannot
-        # authenticate SSH, and the forwarded ssh-agent cannot authenticate HTTPS.
+        # Point origin and upstream at GitHub over HTTPS, where the token works.
         if [ -n "$ORIGIN_URL" ]; then
-            [ -z "$CONTAINER_TOKEN" ] || ORIGIN_URL="$(to_https "$ORIGIN_URL")"
-            git -C "$PATH_ARG" remote set-url origin "$ORIGIN_URL"
+            git -C "$PATH_ARG" remote set-url origin "$(to_https "$ORIGIN_URL")"
         fi
         if [ -n "$UPSTREAM_URL" ]; then
-            [ -z "$CONTAINER_TOKEN" ] || UPSTREAM_URL="$(to_https "$UPSTREAM_URL")"
-            git -C "$PATH_ARG" remote add upstream "$UPSTREAM_URL"
+            git -C "$PATH_ARG" remote add upstream "$(to_https "$UPSTREAM_URL")"
         fi
         # teardown.sh only deletes clones carrying this marker.
         printf 'source=%s\nbranch=%s\n' "$REPO_ROOT" "$BRANCH" >"$PATH_ARG/.git/cholobots-managed-clone"
@@ -249,18 +261,10 @@ if [ -f "$WS/.devcontainer/devcontainer-lock.json" ]; then
     cp "$WS/.devcontainer/devcontainer-lock.json" "$OVERRIDE_DIR/devcontainer-lock.json"
 fi
 
-# Without a token, forward the host ssh-agent socket (Linux; macOS uses the token),
-# but only when the agent holds a key: `ssh-add -l` exits 1 for an empty agent
-# and 2 when it cannot be reached, and either means pushes would fail.
-SSH_AGENT_MOUNTED=0
-if [ -z "$CONTAINER_TOKEN" ] && [ -S "${SSH_AUTH_SOCK:-}" ] && ssh-add -l >/dev/null 2>&1; then
-    UP_FLAGS+=(--mount "type=bind,source=$SSH_AUTH_SOCK,target=/tmp/cholobots-ssh-agent.sock")
-    SSH_AGENT_MOUNTED=1
-fi
-
 # `devcontainer up` can fail in a lifecycle command yet leave a usable
-# container, so its status is ignored. GH_TOKEN is overridden for this process
-# so containerEnv.GH_TOKEN gets the container token (or empty), never the host's.
+# container, so its status is ignored. GH_TOKEN is set for this process so
+# containerEnv.GH_TOKEN is the container token (post-create.sh then runs
+# `gh auth setup-git`, as in you-thon).
 echo "Starting devcontainer..." >&2
 UP_OUTPUT=$(GH_TOKEN="$CONTAINER_TOKEN" devcontainer up --workspace-folder "$WS" --config "$OVERRIDE_JSON" ${UP_FLAGS[@]+"${UP_FLAGS[@]}"} 2>&1) || true
 
@@ -276,12 +280,17 @@ if [ -z "$CONTAINER_ID" ]; then
     exit 1
 fi
 
-# Container credentials. The token travels over stdin, never argv. gh refuses
-# --with-token while GH_TOKEN is set, hence env -u.
+# Container credentials. The token is in the container's GH_TOKEN (containerEnv)
+# and is also stored by `gh auth login`, so the skills' `env -u GH_TOKEN gh ...`
+# calls authenticate from gh's config. It travels over stdin, never argv; gh
+# refuses --with-token while GH_TOKEN is set, hence env -u.
+PUSH_ACCESS_PROBLEM=""
 if [ -n "$CONTAINER_TOKEN" ]; then
-    printf %s "$CONTAINER_TOKEN" | docker exec -i -u vscode "$CONTAINER_ID" \
-        env -u GH_TOKEN gh auth login --hostname github.com --with-token \
-        >/dev/null 2>&1 || echo "Warning: could not log gh in inside the container; gh calls will fail." >&2
+    if ! printf %s "$CONTAINER_TOKEN" | docker exec -i -u vscode "$CONTAINER_ID" \
+        env -u GH_TOKEN gh auth login --hostname github.com --with-token >/dev/null 2>&1; then
+        echo "Warning: could not log gh in inside the container; gh calls will fail." >&2
+        PUSH_ACCESS_PROBLEM="gh auth login failed in the container"
+    fi
     docker exec -u vscode "$CONTAINER_ID" gh auth setup-git \
         >/dev/null 2>&1 || echo "Warning: could not run gh auth setup-git for vscode; git pushes over HTTPS may fail." >&2
     # A worktree keeps its SSH remotes (its .git/config is shared), so rewrite
@@ -296,12 +305,9 @@ if [ -n "$CONTAINER_TOKEN" ]; then
     docker exec -u vscode "$CONTAINER_ID" \
         git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/" \
         >/dev/null 2>&1 || echo "Warning: could not configure ssh:// git rewriting for vscode; pushes may fail." >&2
-elif [ "$SSH_AGENT_MOUNTED" -eq 1 ]; then
-    # IdentityAgent rather than SSH_AUTH_SOCK, because docker exec does not apply remoteEnv.
-    docker exec -u vscode "$CONTAINER_ID" sh -c 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf "Host github.com\n  IdentityAgent /tmp/cholobots-ssh-agent.sock\n  StrictHostKeyChecking accept-new\n" > ~/.ssh/config && chmod 600 ~/.ssh/config' \
-        >/dev/null 2>&1 || echo "Warning: could not configure the forwarded ssh-agent for vscode; pushes may fail." >&2
 else
-    echo "Warning: no CHOLOBOTS_CONTAINER_GH_TOKEN and no ssh-agent with a loaded key; pushes from the container will fail." >&2
+    echo "Warning: no CHOLOBOTS_CONTAINER_GH_TOKEN or GH_TOKEN; gh and pushes from the container will fail." >&2
+    PUSH_ACCESS_PROBLEM="no CHOLOBOTS_CONTAINER_GH_TOKEN or GH_TOKEN on the host"
 fi
 
 if [ "$WORKTREE_MODE" -eq 1 ]; then
@@ -315,6 +321,32 @@ if [ "$WORKTREE_MODE" -eq 1 ]; then
         docker exec -u vscode "$CONTAINER_ID" \
             git config --global user.email "$HOST_GIT_EMAIL" \
             >/dev/null 2>&1 || echo "Warning: could not configure git user.email for vscode; commits from this worktree may fail." >&2
+    fi
+fi
+
+# --require-push-access: prove, the way the agent will use them, that gh is
+# authenticated, that the token can push to the repo, and that git can push to
+# upstream (a dry run creates nothing). Never prints the token.
+if [ "$REQUIRE_PUSH_ACCESS" -eq 1 ]; then
+    WORKSPACE=$(docker inspect --format '{{json .Mounts}}' "$CONTAINER_ID" 2>/dev/null \
+        | jq -r --arg p "$WS" '[.[] | select(.Source == $p) | .Destination][0] // empty' 2>/dev/null) || WORKSPACE=""
+    [ -n "$WORKSPACE" ] || WORKSPACE="/workspaces/$(basename "$WS")"
+    if [ -z "$PUSH_ACCESS_PROBLEM" ] && ! docker exec -u vscode "$CONTAINER_ID" \
+        env -u GH_TOKEN gh auth status >/dev/null 2>&1; then
+        PUSH_ACCESS_PROBLEM="gh auth status failed in the container"
+    fi
+    if [ -z "$PUSH_ACCESS_PROBLEM" ]; then
+        CAN_PUSH=$(docker exec -u vscode "$CONTAINER_ID" \
+            env -u GH_TOKEN gh api "repos/$GH_REPO" --jq .permissions.push 2>/dev/null) || CAN_PUSH=""
+        [ "$CAN_PUSH" = "true" ] || PUSH_ACCESS_PROBLEM="the container's token cannot push to $GH_REPO"
+    fi
+    if [ -z "$PUSH_ACCESS_PROBLEM" ] && ! docker exec -u vscode -w "$WORKSPACE" "$CONTAINER_ID" \
+        git push --dry-run upstream "HEAD:refs/heads/cholobots-push-probe-$$" >/dev/null 2>&1; then
+        PUSH_ACCESS_PROBLEM="git push --dry-run upstream failed in the container"
+    fi
+    if [ -n "$PUSH_ACCESS_PROBLEM" ]; then
+        echo "Error: no GitHub push access in container $CONTAINER_ID: $PUSH_ACCESS_PROBLEM" >&2
+        exit "$NO_PUSH_ACCESS_EXIT"
     fi
 fi
 

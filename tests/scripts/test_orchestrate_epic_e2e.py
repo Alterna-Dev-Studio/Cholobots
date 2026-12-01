@@ -2,6 +2,7 @@
 # ABOUTME: Fakes launch.sh, prepare-clone.sh, exec.sh, exec-skill.sh, teardown.sh and docker, so no Docker, network or hosted service is touched.
 import json
 import os
+import shutil
 import shlex
 import signal
 import subprocess
@@ -29,8 +30,8 @@ def tmp_env(tmp_path, monkeypatch):
     never touch the developer's own clone .
     """
     monkeypatch.setenv("ORCHESTRATE_REPO_ROOT", str(make_host_repo(tmp_path / "host-repo", remote="upstream")))
-    # The container-mode push-access preflight (#309) passes on a non-empty token;
-    # the mock scripts never push, so a dummy one is enough.
+    # The push-access check (#309) asks GitHub about the container token; the
+    # fake gh below answers it, so a dummy token is enough.
     monkeypatch.setenv("CHOLOBOTS_CONTAINER_GH_TOKEN", "e2e-dummy-token")
 
     stories_3 = tmp_path / "stories-3.json"
@@ -120,6 +121,15 @@ def tmp_env(tmp_path, monkeypatch):
         'exit 0\n'
     )
     (mock_bin / "docker").chmod(0o755)
+    # Fake gh: grants push to the push-access check without reaching GitHub;
+    # every other gh call goes to the real gh, as before.
+    real_gh = shutil.which("gh") or "false"
+    (mock_bin / "gh").write_text(
+        '#!/usr/bin/env bash\n'
+        '[[ "$1" == "api" && "$3" == "--jq" && "$4" == ".permissions.push" ]] && { echo true; exit 0; }\n'
+        f'exec "{real_gh}" "$@"\n'
+    )
+    (mock_bin / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{mock_bin}{os.pathsep}{os.environ['PATH']}")
 
     # Mock claude: the in-container agent stand-in. Reads the prompt exec-skill.sh pipes

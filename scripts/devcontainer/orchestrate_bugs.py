@@ -25,6 +25,15 @@ Environment variables:
   ORCHESTRATE_LAUNCH_TIMEOUT  Seconds allowed for launch.sh before giving up
                           (default: 1800; a cold launch pulls images and starts
                           services)
+  ORCHESTRATE_SAVE_TIMEOUT  Seconds allowed for copying one clone's unpushed work
+                          into the host repo at teardown (default: 60)
+  CHOLOBOTS_CONTAINER_GH_TOKEN, GH_TOKEN  The token passed into each container
+                          (the first one set); checked for push access before the
+                          first launch. Neither set, or no push access: nothing is
+                          launched and the run exits 3
+
+Exit status: 0 done, 1 usage, 2 signal or wrong-mode state file, 3 the
+containers would have no GitHub push access (the state file stays `running`).
 """
 
 import json
@@ -93,9 +102,11 @@ class BugRecord(TypedDict):
     containerId: str | None
     launchAttempts: NotRequired[int]
     teardownFailed: NotRequired[bool]
-    # Bundles/patches of work the clone held that no remote had, saved before
-    # teardown deleted it (#309).
-    savedWork: NotRequired[list[str]]
+    # Host-repo refs (refs/saved/bug-<ref>/<stamp>/...) holding work the clone
+    # had that no remote had, copied before teardown deleted it (#309).
+    savedRefs: NotRequired[list[str]]
+    # Whether the Taiga issue got the comment pointing at savedRefs.
+    savedNoticePosted: NotRequired[bool]
     # The clone was kept because its unpushed work could not be saved; the bug
     # must not be relaunched over it.
     cloneKept: NotRequired[bool]
@@ -244,9 +255,10 @@ class StateManager:
 # host-repo base-branch resolution.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from orchestrate_epic import (  # noqa: E402
-    HostRepoBaseMixin, exit_without_push_access, is_agent_process, read_log_tail,
-    valid_pr_number,
+    HostRepoBaseMixin, PushAccessGateMixin, container_push_access_problem,
+    is_agent_process, launch_failure_reason, read_log_tail, valid_pr_number,
 )
+from save_work import save_clone_work  # noqa: E402
 
 
 def _classify_phase(phase, pr):
@@ -346,12 +358,17 @@ def determine_outcome(ref, log_file, container_id=None, state_dir="/tmp"):
     return outcome, pr_number, escalation_reason
 
 
-class Orchestrator(HostRepoBaseMixin):
+class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
     """Main orchestrator state machine for parallel bug fixing."""
 
     def __init__(self, concurrency, bugs_file, script_dir, state_dir, base_branch,
-                 repo_root=None):
+                 repo_root=None, push_access_check=None, taiga_comment_script=None):
         self.concurrency = concurrency
+        # main() passes container_push_access_problem and scripts/taiga-comment.sh;
+        # None disables each (tests).
+        self.push_access_check = push_access_check
+        self.taiga_comment_script = taiga_comment_script
+        self.save_timeout = int(os.environ.get("ORCHESTRATE_SAVE_TIMEOUT", "60"))
         self.bugs_file = bugs_file
         self.script_dir = Path(script_dir)
         self.state_dir = Path(state_dir)
@@ -504,8 +521,7 @@ class Orchestrator(HostRepoBaseMixin):
         """Make a bug whose clone was kept terminal instead of requeueing it.
 
         launch.sh reuses an existing clone directory, so a relaunch would run
-        over the kept work and a later teardown would delete it. Returns True
-        when the bug was held.
+        over the kept work. Returns True when the bug was held.
         """
         bug = self.sm.get_bug(ref)
         if not bug or not bug.get("cloneKept"):
@@ -519,98 +535,13 @@ class Orchestrator(HostRepoBaseMixin):
         emit(f"COMPLETED:{ref}:clone_kept:none")
         return True
 
-    def _git_in_clone(self, clone_path, *args, timeout=30):
-        """Run host git in a clone the container's user wrote; never raises.
-
-        Returns the CompletedProcess, or None when git could not be run.
-        """
-        try:
-            return subprocess.run(
-                ["git", "-c", f"safe.directory={clone_path}", "-C", clone_path, *args],
-                capture_output=True, text=True, timeout=timeout,
-            )
-        except (OSError, subprocess.TimeoutExpired) as e:
-            log(f"WARNING: git {args[0]} in {clone_path} failed: {type(e).__name__}")
-            return None
-
-    def _save_unpushed_work(self, clone_path):
-        """Save what the clone holds that no remote has, before it is deleted.
-
-        Commits on any local branch that no remote-tracking ref contains go
-        into a git bundle next to the clone (`<clone>-<UTC stamp>.bundle`,
-        beside `<clone>.log`). Uncommitted changes to tracked files go into
-        `<clone>-<stamp>.uncommitted.patch`. Returns (ok, saved_paths): ok is
-        False when either could not be saved, so the caller must keep the
-        clone. Never raises: it runs from signal cleanup too.
-        """
-        if not os.path.isdir(os.path.join(clone_path, ".git")):
-            return True, []
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        saved = []
-
-        status = self._git_in_clone(clone_path, "status", "--porcelain", "--untracked-files=no")
-        if status is None or status.returncode != 0:
-            log(f"WARNING: could not check {clone_path} for uncommitted changes")
-            return False, saved
-        if status.stdout.strip():
-            patch_path = f"{clone_path}-{stamp}.uncommitted.patch"
-            diff = self._git_in_clone(clone_path, "diff", "--binary", "HEAD")
-            if diff is None or diff.returncode != 0:
-                log(f"WARNING: could not diff the uncommitted changes in {clone_path}")
-                return False, saved
-            try:
-                with open(patch_path, "w") as f:
-                    f.write(diff.stdout)
-            except OSError as e:
-                log(f"WARNING: could not write {patch_path}: {e}")
-                return False, saved
-            saved.append(patch_path)
-            log(f"Saved uncommitted changes to tracked files of {clone_path} to {patch_path}")
-
-        unpushed = self._git_in_clone(clone_path, "rev-list", "--branches", "--not", "--remotes")
-        if unpushed is None or unpushed.returncode != 0:
-            return False, saved
-        if not unpushed.stdout.strip():
-            return True, saved
-        bundle_path = f"{clone_path}-{stamp}.bundle"
-        bundle = self._git_in_clone(
-            clone_path, "bundle", "create", bundle_path, "--branches", "--not", "--remotes",
-        )
-        if bundle is None or bundle.returncode != 0 or not os.path.isfile(bundle_path):
-            if bundle is not None:
-                log(f"WARNING: git bundle failed for {clone_path}: {(bundle.stderr or '').strip()}")
-            return False, saved
-        count = len(unpushed.stdout.split())
-        log(f"Saved {count} unpushed commit(s) of {clone_path} to {bundle_path}")
-        saved.append(bundle_path)
-        return True, saved
-
-    def _teardown(self, clone_path):
-        """Run teardown.sh for a clone path. Returns True when it succeeded.
-
-        A failure is logged, not raised, but callers must not requeue a bug
-        whose cleanup failed: a retry would bind a second container to the
-        same clone folder.
-
-        Work in the clone that no remote has is saved first (#309); when that
-        fails the clone is kept (`--keep-clone`) and its bug flagged
-        `cloneKept`, which callers that requeue check via _hold_kept_clone.
-        """
-        ok, saved = self._save_unpushed_work(clone_path)
-        bug = self._bug_for_clone(clone_path)
-        if bug is not None and saved:
-            self.sm.update_bug(bug["ref"], savedWork=[*bug.get("savedWork", []), *saved])
+    def _run_teardown(self, clone_path, keep_clone=False):
+        """Run teardown.sh once. Returns True when it succeeded."""
         args = [str(self.script_dir / "teardown.sh"), clone_path]
-        if not ok:
+        if keep_clone:
             args.append("--keep-clone")
-            log(f"WARNING: kept {clone_path}: could not save its unpushed commits")
-            if bug is not None:
-                self.sm.update_bug(bug["ref"], cloneKept=True)
         try:
-            result = subprocess.run(
-                args,
-                capture_output=True, text=True, timeout=30,
-            )
+            result = subprocess.run(args, capture_output=True, text=True, timeout=30)
         except subprocess.TimeoutExpired:
             log(f"WARNING: teardown.sh timed out for {clone_path}")
             return False
@@ -620,6 +551,80 @@ class Orchestrator(HostRepoBaseMixin):
         if result.returncode != 0:
             log(f"WARNING: teardown.sh failed for {clone_path} "
                 f"(exit {result.returncode}): {(result.stderr or '').strip()}")
+            return False
+        return True
+
+    def _teardown(self, clone_path):
+        """Remove a clone's containers, save its unpushed work, then remove it.
+
+        Returns True when no container is left bound to the clone. A failure
+        is logged, not raised, but callers must not requeue a bug whose cleanup
+        failed: a retry would bind a second container to the same clone folder.
+
+        The container (and the agent in it) is stopped first, so nothing writes
+        while the clone is copied. Work no remote has is then fetched into the
+        host repo as refs/saved/bug-<ref>/<stamp>/* (#309), which survives a
+        reboot, unlike the clone under /tmp. When that fails the clone is kept
+        and its bug flagged `cloneKept`, which callers that requeue check via
+        _hold_kept_clone.
+        """
+        if not os.path.isdir(os.path.join(clone_path, ".git")):
+            return self._run_teardown(clone_path)
+        bug = self._bug_for_clone(clone_path)
+        # A kept clone (unsaved work, or left by an earlier run) only loses
+        # its containers, however often cleanup runs.
+        if bug is not None and bug.get("cloneKept"):
+            return self._run_teardown(clone_path, keep_clone=True)
+        if not self._run_teardown(clone_path, keep_clone=True):
+            return False
+        name = f"bug-{bug['ref']}" if bug else f"clone-{os.path.basename(clone_path)}"
+        result = save_clone_work(self.repo_root, clone_path, name, timeout=self.save_timeout)
+        if not result.ok:
+            log(f"WARNING: kept {clone_path}: could not save its unpushed work ({result.error})")
+            if bug is not None:
+                self.sm.update_bug(bug["ref"], cloneKept=True)
+            return True
+        if result.refs:
+            log(f"Saved the unpushed work of {clone_path} into {self.repo_root}: "
+                f"{' '.join(result.refs)}")
+            if bug is not None:
+                self._record_saved_refs(bug["ref"], result.refs)
+        return self._run_teardown(clone_path)
+
+    def _record_saved_refs(self, ref, refs):
+        """Add refs to the bug's savedRefs (no duplicates) and tell Taiga."""
+        known = self.sm.get_bug(ref).get("savedRefs", [])
+        merged = known + [r for r in refs if r not in known]
+        self.sm.update_bug(ref, savedRefs=merged, savedNoticePosted=False)
+        self.sm.update_bug(ref, savedNoticePosted=self._post_saved_work_notice(ref, merged))
+
+    def _post_saved_work_notice(self, ref, refs):
+        """Comment the recovery pointer on the bug's Taiga issue. Returns True
+        when posted. Bounded (20 s), never raises: it runs from signal cleanup."""
+        if not self.taiga_comment_script:
+            return False
+        bug = self.sm.get_bug(ref)
+        lines = "\n".join(f"- `{r}`" for r in refs)
+        text = (
+            "The container orchestrator saved work from this bug's clone that was never "
+            f"pushed, before deleting the clone. It is in `{self.repo_root}` as:\n\n{lines}\n\n"
+            f"Recover a branch with `git -C {self.repo_root} switch -c <branch> <ref>`, or push "
+            "it with `git push upstream <ref>:refs/heads/<branch>`. A `.../wip` ref is a commit "
+            "of uncommitted and untracked files on top of its parent: check it out, then "
+            "`git reset --soft HEAD~1` to get them back as staged changes. The refs hold every "
+            "object they need; `git fetch upstream` first only to rebase onto the current base."
+        )
+        try:
+            result = subprocess.run(
+                [str(self.taiga_comment_script), str(bug["id"]), text, "--issue"],
+                capture_output=True, text=True, timeout=20,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log(f"WARNING: could not post the saved-work notice on bug {ref}: {type(e).__name__}")
+            return False
+        if result.returncode != 0:
+            log(f"WARNING: could not post the saved-work notice on bug {ref} "
+                f"(exit {result.returncode})")
             return False
         return True
 
@@ -907,6 +912,21 @@ class Orchestrator(HostRepoBaseMixin):
         clone_path = bug["clonePath"]
         log_file = bug["logFile"]
 
+        # launch.sh reuses whatever is at the clone path, and every path that
+        # abandons a clone in this run removes it or makes the bug terminal, so
+        # a directory here was left by an earlier run, possibly with work it
+        # could not save. Never launch over it (#309).
+        if os.path.lexists(clone_path):
+            log(f"Bug {ref}: {clone_path} already exists (left by an earlier run, possibly "
+                f"holding unsaved work); not launching over it. Recover what it holds, then "
+                f"remove it with scripts/devcontainer/teardown.sh {clone_path}")
+            self.sm.update_bug(
+                ref, status="error", outcome="stale_clone", cloneKept=True,
+                completedAt=utcnow_iso(), pid=None,
+            )
+            emit(f"COMPLETED:{ref}:stale_clone:none")
+            return False
+
         # launch.sh clones the host repo's local `<base>` head as-is, so make it
         # current (or create it, for a branch that only exists on the remote)
         # first; otherwise the bug runs against stale code or every launch fails.
@@ -920,8 +940,10 @@ class Orchestrator(HostRepoBaseMixin):
 
         # Launch devcontainer
         try:
+            # --require-push-access: fail the launch, before the agent starts,
+            # when gh or git push cannot reach the repo from the container (#309).
             launch_out, launch_rc = self._run_script(
-                "launch.sh", clone_path, self.base_branch,
+                "launch.sh", clone_path, self.base_branch, "--require-push-access",
                 timeout=self.launch_timeout, ref=ref,
             )
         except subprocess.TimeoutExpired as e:
@@ -941,7 +963,7 @@ class Orchestrator(HostRepoBaseMixin):
 
         if launch_rc != 0:
             log(f"Launch failed for bug {ref}: exit code {launch_rc}")
-            return self._handle_launch_failure(ref, clone_path, "devcontainer launch failed")
+            return self._handle_launch_failure(ref, clone_path, launch_failure_reason(launch_rc))
 
         # Extract container ID
         container_id = None
@@ -1089,7 +1111,7 @@ class Orchestrator(HostRepoBaseMixin):
                 break
 
             next_ref = self.sm.next_queued_ref()
-            if next_ref is None:
+            if next_ref is None or self._launches_blocked():
                 break
 
             # A launch that fails fast requeues its ref from the worker thread
@@ -1116,11 +1138,12 @@ class Orchestrator(HostRepoBaseMixin):
             emit(f"SLOT_FILLED:{active}:{queued}")
 
     def is_done(self):
-        """Check if all bugs have reached a terminal state."""
+        """Check if all bugs have reached a terminal state, or no more can
+        launch because the containers could not push."""
         active = self.sm.count_status("active")
         queued = self.sm.count_status("queued")
         launching = self.sm.count_status("launching")
-        return active == 0 and queued == 0 and launching == 0
+        return active == 0 and launching == 0 and (queued == 0 or bool(self.push_access_problem))
 
     def run(self):
         """Main orchestration loop."""
@@ -1147,11 +1170,16 @@ class Orchestrator(HostRepoBaseMixin):
 
         self._final_cleanup()
 
-        self.sm.set_phase("complete")
         complete = self.sm.count_status("complete")
         escalated = self.sm.count_status("escalated")
         errors = self.sm.count_status("error")
-        emit(f"DONE:{complete}:{escalated}:{errors}")
+        done_line = f"DONE:{complete}:{escalated}:{errors}"
+        # Queued bugs stay queued and the phase `running`, so a re-invocation
+        # with a working token resumes them.
+        self._exit_if_push_blocked(done_line)
+
+        self.sm.set_phase("complete")
+        emit(done_line)
 
 
 def main():
@@ -1184,13 +1212,11 @@ def main():
     state_dir = os.environ.get("ORCHESTRATE_STATE_DIR", "/tmp")
     base_branch = os.environ.get("BASE_BRANCH", "main")
 
-    # Container mode: refuse before any clone exists when the containers
-    # could not push (#309).
-    exit_without_push_access()
-
     orchestrator = Orchestrator(
         concurrency, bugs_file, script_dir, state_dir, base_branch,
         repo_root=os.environ.get("ORCHESTRATE_REPO_ROOT"),
+        push_access_check=container_push_access_problem,
+        taiga_comment_script=Path(__file__).resolve().parents[1] / "taiga-comment.sh",
     )
     orchestrator.run()
 
