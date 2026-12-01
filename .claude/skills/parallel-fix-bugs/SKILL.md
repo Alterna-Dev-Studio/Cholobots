@@ -11,9 +11,9 @@ allowed-tools:
   - Bash(nohup python3 scripts/devcontainer/*)
   - Bash(scripts/devcontainer/*)
   - Bash(docker info*)
-  - Bash(ssh-add -l*)
   - Bash(ps -p *)
   - Bash(tail *)
+  - Bash(grep *)
   - Bash(kill *)
   - Bash(python3 scripts/taiga_select_issues.py *)
   - Bash(python3 scripts/taiga_project_setup.py --check)
@@ -63,7 +63,7 @@ The run's **mode** is `worktree` when `N` = 1 or the flag `--worktrees` is prese
 If `N` > 3, warn:
 > "Warning: N=<N> may exceed account rate limits. Recommended max is 3."
 
-**Substrate check, container mode only.** `docker info` must succeed; the five scripts `scripts/devcontainer/{launch,prepare-clone,exec,exec-skill,teardown}.sh` must exist and be executable; and `npx --yes @devcontainers/cli@<DEVCONTAINER_MIN_VERSION from scripts/devcontainer/launch.sh> --version` must succeed. Containers also need GitHub push access: `CHOLOBOTS_CONTAINER_GH_TOKEN` must be non-empty (check with `test -n "$CHOLOBOTS_CONTAINER_GH_TOKEN"`, never print it), or `test -S "$SSH_AUTH_SOCK" && ssh-add -l` must succeed (an agent with no identities does not count). If neither, stop and suggest exporting the token, loading a GitHub key with `ssh-add`, or re-invoking with `--worktrees`. The orchestrator runs the same check and exits 3. If anything is missing, stop, name it, and suggest re-invoking with `--worktrees`. Never fall back to worktree mode silently. Both modes need `git remote get-url upstream` to name `MrsBohemian/Cholobots`.
+**Substrate check, container mode only.** `docker info` must succeed; the five scripts `scripts/devcontainer/{launch,prepare-clone,exec,exec-skill,teardown}.sh` must exist and be executable; and `npx --yes @devcontainers/cli@<DEVCONTAINER_MIN_VERSION from scripts/devcontainer/launch.sh> --version` must succeed. GitHub push access needs no check here: the orchestrator verifies the container token (`CHOLOBOTS_CONTAINER_GH_TOKEN`, else the host `GH_TOKEN`) with GitHub before its first launch and exits 3 when it cannot push (Step 3'), and `launch.sh --require-push-access` re-checks inside every container. If anything is missing, stop, name it, and suggest re-invoking with `--worktrees`. Never fall back to worktree mode silently. Both modes need `git remote get-url upstream` to name `MrsBohemian/Cholobots`.
 
 **Resume check.** If `/tmp/parallel-fix-bugs.json` exists with `phase` == `running`, this is a resume. Read its `mode` first (a file with no `mode` is a worktree run). If it differs from this invocation's mode, stop and say: `/tmp/parallel-fix-bugs.json was written by <mode> mode; re-invoke with the same mode, or delete the file`. Otherwise skip Step 2, report the stored options (worktree mode: the state file's `options`; container mode: `/tmp/parallel-fix-bugs/sweep-options.json`), and go to Step 3 (worktree mode) or Step 3' (container mode, which re-invokes the orchestrator; it resumes from its own state and ignores the input file). Filters are not re-applied on resume. Otherwise parse the remaining arguments per [`../shared/bug-sweep-options.md`](../shared/bug-sweep-options.md).
 
@@ -187,12 +187,12 @@ When no bug is `queued`, `launching` or `active`: set `phase = "complete"` and p
      > /tmp/parallel-fix-bugs/orchestrator.log 2>&1 &
    echo "PID: $!"
    ```
-   Note the PID. An exit of 1 right away (bad concurrency or a missing input file) is explained in the log. Exit 2 means the state file was written by the other mode, or a signal stopped the run (a signal still emits a `DONE` line). Exit 3 means the containers would have no GitHub push access (no `CHOLOBOTS_CONTAINER_GH_TOKEN`, and no ssh-agent holding a key); nothing was launched, and the log names the reason.
+   Note the PID. An exit of 1 right away (bad concurrency or a missing input file) is explained in the log. Exit 2 means the state file was written by the other mode, or a signal stopped the run (a signal still emits a `DONE` line). Exit 3 means the containers would have no GitHub push access: neither `CHOLOBOTS_CONTAINER_GH_TOKEN` nor `GH_TOKEN` is set, or GitHub rejected the token or says it cannot push to `MrsBohemian/Cholobots`. The log has a `PUSH_ACCESS_FAIL:<reason>` line; no further bug was launched, running ones were collected, and the state file stays `running`, so re-invoking after fixing the token resumes. The check runs only before a launch, so a resume with nothing left to launch never needs a token.
 4. Start monitoring with `/loop` and note the **job ID** it returns:
    ```
-   /loop 5m Check orchestrator status: tail -5 /tmp/parallel-fix-bugs/orchestrator.log; wc -c /tmp/parallel-fix-bugs/bug-*.log 2>/dev/null; if ps -p <PID> > /dev/null 2>&1; then echo "orchestrator alive"; else PHASE=$(python3 -c "import json; print(json.load(open('/tmp/parallel-fix-bugs.json')).get('phase','unknown'))" 2>/dev/null); echo "orchestrator DEAD, phase: $PHASE"; [ "$PHASE" != "running" ] && echo "TERMINAL: proceed to Step 4"; fi
+   /loop 5m Check orchestrator status: tail -5 /tmp/parallel-fix-bugs/orchestrator.log; wc -c /tmp/parallel-fix-bugs/bug-*.log 2>/dev/null; if ps -p <PID> > /dev/null 2>&1; then echo "orchestrator alive"; elif grep -m1 '^PUSH_ACCESS_FAIL:' /tmp/parallel-fix-bugs/orchestrator.log; then echo "CREDENTIAL ERROR: proceed to Step 4"; else PHASE=$(python3 -c "import json; print(json.load(open('/tmp/parallel-fix-bugs.json')).get('phase','unknown'))" 2>/dev/null); echo "orchestrator DEAD, phase: $PHASE"; [ "$PHASE" != "running" ] && echo "TERMINAL: proceed to Step 4"; fi
    ```
-   The shell command only prints; it cannot call `CronDelete`. When the loop prints `TERMINAL: proceed to Step 4`, use `CronDelete` with the job ID, then go to Step 4. A dead orchestrator whose phase is still `running` was killed: report it, do not loop forever, and tell the user a re-invocation resumes.
+   The shell command only prints; it cannot call `CronDelete`. When the loop prints `TERMINAL: proceed to Step 4` or `CREDENTIAL ERROR: proceed to Step 4`, use `CronDelete` with the job ID, then go to Step 4. On `CREDENTIAL ERROR`, report the `PUSH_ACCESS_FAIL` reason first (not an old run's state): the token is missing, rejected or read-only, the bugs still queued were not launched, and re-invoking with a token that can push resumes them. A dead orchestrator whose phase is still `running` and no `PUSH_ACCESS_FAIL` line was killed: report it, do not loop forever, and tell the user a re-invocation resumes.
 5. Tell the user:
    - the orchestrator is running detached (PID)
    - watch it: `tail -f -n +1 /tmp/parallel-fix-bugs/orchestrator.log`
@@ -201,7 +201,7 @@ When no bug is `queued`, `launching` or `active`: set `phase = "complete"` and p
    - stop it: `kill <PID>` (it tears its containers down and emits `DONE`)
 6. Cancel the monitoring loop with `CronDelete` and the job ID, also when you reached Step 4 manually rather than through the loop's `TERMINAL` line.
 
-The in-container `fix-and-remediate-bug` does its own Taiga finalization (`Ready for review` and assignee, or `Blocked`, the `escalation-needed` tag and assignee), and the orchestrator itself makes no Taiga calls. For a bug the state file reports `escalated` or `error` without the worker's finalization (the container died, or the agent ended without a terminal phase), do the escalation yourself in Step 4: re-read the issue, `update_issue(project=39, ref=<ref>, status="Blocked", tags=[<existing...>, "escalation-needed"])`, and `assign_item(project=39, ref=<ref>, username="Jon Roberts", entity_type="issue")`. Skip it when the issue is already `Blocked` or `Ready for review`.
+The in-container `fix-and-remediate-bug` does its own Taiga finalization (`Ready for review` and assignee, or `Blocked`, the `escalation-needed` tag and assignee), and the orchestrator's only Taiga call is the saved-work comment below. For a bug the state file reports `escalated` or `error` without the worker's finalization (the container died, or the agent ended without a terminal phase), do the escalation yourself in Step 4: re-read the issue, `update_issue(project=39, ref=<ref>, status="Blocked", tags=[<existing...>, "escalation-needed"])`, and `assign_item(project=39, ref=<ref>, username="Jon Roberts", entity_type="issue")`. Skip it when the issue is already `Blocked` or `Ready for review`.
 
 ## Step 4: Report results
 
@@ -213,7 +213,8 @@ The in-container `fix-and-remediate-bug` does its own Taiga finalization (`Ready
    - Bugs escalated (with reasons and Taiga links)
    - Bugs errored (with reasons)
    - Worktree mode: worktrees left in place (with paths). Container mode: the orchestrator tears each clone down as the bug ends, so list any `clonePath` from the state file that still exists (a failed teardown, or a run that was killed) and each bug's log `/tmp/parallel-fix-bugs/bug-<ref>.log`
-   - Container mode: every path in a bug's `savedWork` (a `bug-<ref>-<stamp>.bundle` of commits no remote had, or a `.uncommitted.patch`, saved before teardown deleted the clone) and every clone with `cloneKept: true` (its work could not be saved, so it was kept). Recover a bundle into a worktree with `git fetch <bundle> 'refs/heads/*:refs/remotes/saved-<ref>/*'`
+   - Container mode: every bug with `savedRefs`. Before deleting a clone the orchestrator stops its container, then copies whatever no remote has into the host repo as `refs/saved/bug-<ref>/<stamp>/<branch>` (unpushed branches), `.../HEAD` (a detached HEAD) and `.../wip` (a commit of uncommitted and untracked files, never ignored ones such as `.env`), and comments the refs on the Taiga issue. Where `savedNoticePosted` is not `true`, post that comment yourself with `add_comment(project=39, ref=<ref>, entity_type="issue", text=...)` listing the refs and the recovery commands. Recovery, from the main checkout: `git switch -c <branch> <ref>`, or `git push upstream <ref>:refs/heads/<branch>`; for a `wip` ref check it out, then `git reset --soft HEAD~1`. The refs carry every object they need; `git fetch upstream` first only to rebase onto the current base. List with `git for-each-ref refs/saved`, delete with `git update-ref -d <ref>` once recovered
+   - Container mode: every clone with `cloneKept: true` (its work could not be copied, so the clone was kept at its `clonePath`) and every `stale_clone` outcome (a directory left by an earlier run was at the clone path, so the bug was not launched over it). Recover what such a clone holds, then remove it with `scripts/devcontainer/teardown.sh <clonePath>`
    - Worktree mode, if any stack `stop` failed: run `scripts/supabase-local.sh prune` to stop stacks whose worktree is gone
 3. Remind the user to review PRs and handle escalations.
 
@@ -237,9 +238,10 @@ The in-container `fix-and-remediate-bug` does its own Taiga finalization (`Ready
 - `RESUMED:<active>:<queued>:<complete>:<escalated>:<errors>` -> Resume
 - `LAUNCHING:<ref>:<subject>` -> Preparing the bug's clone and container
 - `LAUNCH_OK:<ref>:<pid>` -> Agent started in the container (`<pid>` is the host-side `exec-skill.sh` process)
-- `LAUNCH_FAIL:<ref>:<reason>` -> The container or clone could not be prepared; a bug is retried until 3 launch attempts have failed, then it is an error
+- `LAUNCH_FAIL:<ref>:<reason>` -> The container or clone could not be prepared (`no GitHub push access inside the container` when `launch.sh --require-push-access` found gh or git unable to push); a bug is retried until 3 launch attempts have failed, then it is an error
 - `SLOT_FILLED:<active>:<queued>` -> A freed slot took the next queued bug
-- `COMPLETED:<ref>:<outcome>:<pr>` -> Bug finished; `<outcome>` is `complete`, `already_closed`, `escalated`, or `error` (a `complete` with no PR is downgraded to `error`/`no_pr_created`), or `teardown_failed` (the bug's container could not be removed, so it is not requeued; a bug that finished but whose container could not be removed keeps its outcome and gets `teardownFailed: true` in the state file), or `clone_kept` (a signal or a resume found the bug's clone holding work it could not save, so the clone is kept and the bug is not relaunched over it)
+- `COMPLETED:<ref>:<outcome>:<pr>` -> Bug finished; `<outcome>` is `complete`, `already_closed`, `escalated`, or `error` (a `complete` with no PR is downgraded to `error`/`no_pr_created`), or `teardown_failed` (the bug's container could not be removed, so it is not requeued; a bug that finished but whose container could not be removed keeps its outcome and gets `teardownFailed: true` in the state file), or `clone_kept` (the bug's clone held work that could not be copied into the host repo, so the clone is kept and the bug is not relaunched over it), or `stale_clone` (the clone path already existed, left by an earlier run, so the bug was not launched)
+- `PUSH_ACCESS_FAIL:<reason>` -> The container token cannot push (missing, rejected, or read-only); nothing more is launched and the run exits 3 with the state file still `running`
 - `WAITING:<active>:<queued>` -> Polling cycle
 - `DONE:<complete>:<escalated>:<errors>` -> Final summary
 

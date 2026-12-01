@@ -11,10 +11,10 @@ allowed-tools:
   - Bash(nohup python3 scripts/devcontainer/*)
   - Bash(scripts/devcontainer/*)
   - Bash(docker info*)
-  - Bash(ssh-add -l*)
   - Bash(docker ps *)
   - Bash(ps -p *)
   - Bash(tail *)
+  - Bash(grep *)
   - Bash(kill *)
   - Bash(python3 scripts/taiga_project_setup.py --check)
   - Bash(python3 scripts/lib/parse_roadmap.py *)
@@ -103,8 +103,11 @@ fails, stop and say exactly what is missing.
 **Container substrate, container mode only.** `docker info` must succeed; the five scripts
 `scripts/devcontainer/{launch,prepare-clone,exec,exec-skill,teardown}.sh` must exist and be
 executable; and `npx --yes @devcontainers/cli@<DEVCONTAINER_MIN_VERSION from
-scripts/devcontainer/launch.sh> --version` must succeed. Except with `--dry-run` (which never
-pushes), containers also need GitHub push access: `CHOLOBOTS_CONTAINER_GH_TOKEN` must be non-empty (check with `test -n "$CHOLOBOTS_CONTAINER_GH_TOKEN"`, never print it), or `test -S "$SSH_AUTH_SOCK" && ssh-add -l` must succeed (an agent with no identities does not count). If neither, stop and suggest exporting the token, loading a GitHub key with `ssh-add`, or re-invoking with `--worktrees`. The orchestrator runs the same check and exits 3. If anything is missing, stop, name it,
+scripts/devcontainer/launch.sh> --version` must succeed. GitHub push access needs no check
+here: except with `--dry-run` (which never pushes), the orchestrator verifies the container token
+(`CHOLOBOTS_CONTAINER_GH_TOKEN`, else the host `GH_TOKEN`) with GitHub before its first launch
+and exits 3 when it cannot push, and `launch.sh --require-push-access` re-checks inside every
+container. If anything is missing, stop, name it,
 and suggest re-invoking with `--worktrees`. Never fall back to worktree mode silently.
 
 ## Step 1: Initialize and reconcile the state file
@@ -512,16 +515,22 @@ base. Branch names are never derived from a ref.
    echo "PID: $!"
    ```
    Note the PID. An exit of 1 right away (bad arguments, or `ERROR: Circular dependency`) is in
-   the log; an exit of 2 after a signal still emits a `DONE` line. An exit of 3 right away means the
-   containers would have no GitHub push access (see the container substrate check); nothing was
-   launched. `--dry-run` skips that check.
+   the log; an exit of 2 after a signal still emits a `DONE` line. An exit of 3 means the
+   containers would have no GitHub push access: neither `CHOLOBOTS_CONTAINER_GH_TOKEN` nor
+   `GH_TOKEN` is set, or GitHub rejected the token or says it cannot push. The log has a
+   `PUSH_ACCESS_FAIL:<reason>` line; no further story was launched, running ones were collected,
+   and the state file stays `running`, so re-invoking with a working token resumes. The check runs
+   only before a launch (a resume with nothing to launch needs no token); `--dry-run` skips it.
 3. Start monitoring with `/loop` and note the **job ID** it returns:
    ```
-   /loop 5m Check orchestrator status: tail -5 /tmp/epic-<epic-ref>/orchestrator.log; wc -c /tmp/epic-<epic-ref>/story-*.log 2>/dev/null; if ps -p <PID> > /dev/null 2>&1; then echo "orchestrator alive"; else PHASE=$(python3 -c "import json; print(json.load(open('/tmp/implement-epic-<epic-ref>.json')).get('phase','unknown'))" 2>/dev/null); echo "orchestrator DEAD, phase: $PHASE"; [ "$PHASE" != "running" ] && echo "TERMINAL: proceed to Step 5"; fi
+   /loop 5m Check orchestrator status: tail -5 /tmp/epic-<epic-ref>/orchestrator.log; wc -c /tmp/epic-<epic-ref>/story-*.log 2>/dev/null; if ps -p <PID> > /dev/null 2>&1; then echo "orchestrator alive"; elif grep -m1 '^PUSH_ACCESS_FAIL:' /tmp/epic-<epic-ref>/orchestrator.log; then echo "CREDENTIAL ERROR: proceed to Step 5"; else PHASE=$(python3 -c "import json; print(json.load(open('/tmp/implement-epic-<epic-ref>.json')).get('phase','unknown'))" 2>/dev/null); echo "orchestrator DEAD, phase: $PHASE"; [ "$PHASE" != "running" ] && echo "TERMINAL: proceed to Step 5"; fi
    ```
    The shell command only prints; it cannot call `CronDelete`. When the loop prints `TERMINAL:
-   proceed to Step 5`, use `CronDelete` with the job ID, then go to Step 5. A dead orchestrator
-   whose phase is still `running` was killed: report it, do not loop forever, and tell the user a
+   proceed to Step 5` or `CREDENTIAL ERROR: proceed to Step 5`, use `CronDelete` with the job
+   ID, then go to Step 5. On `CREDENTIAL ERROR`, report the `PUSH_ACCESS_FAIL` reason first, not
+   an old run's state: queued stories were not launched, and re-invoking with a token that can
+   push resumes them. A dead orchestrator whose phase is still `running` and no
+   `PUSH_ACCESS_FAIL` line was killed: report it, do not loop forever, and tell the user a
    re-invocation resumes.
 4. Tell the user:
    - the orchestrator is running detached (PID), and for a dry run that it launches and
@@ -595,7 +604,8 @@ to run `scripts/supabase-local.sh prune`. The scratch `integration-<ref>` worktr
 - `REQUEUED:<ref>` / `ADDED:<ref>` → Resume reconcile, as in worktree mode
 - `LAUNCHING:<ref>:<subject>` → Preparing the story's clone and container
 - `LAUNCH_OK:<ref>:<pid>` → Agent started inside the container (`<pid>` is the host-side `exec-skill.sh` process)
-- `LAUNCH_FAIL:<ref>:<reason>` → The container or clone could not be prepared
+- `LAUNCH_FAIL:<ref>:<reason>` → The container or clone could not be prepared (`no GitHub push access inside the container` when `launch.sh --require-push-access` found gh or git unable to push)
+- `PUSH_ACCESS_FAIL:<reason>` → The container token cannot push (missing, rejected, or read-only); nothing more is launched and the run exits 3 with the state file still `running`
 - `SLOT_FILLED:<active>:<queued>` → A freed slot took the next ready story
 - `COMPLETED:<ref>:<outcome>:<pr>` → Story finished; `<outcome>` is `complete`, `handed_off` (a success) or `escalated`; `teardown_failed` (a resume could not remove the story's container, so it is a terminal error, not requeued; its dependents are skipped). A story that finished but whose container could not be removed keeps its outcome and gets `teardownFailed: true` in the state file
 - `FAILED:<ref>:<reason>` → Error outcome (`no_pr_created`, `agent_incomplete`)

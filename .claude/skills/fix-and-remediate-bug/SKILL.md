@@ -74,6 +74,14 @@ Write the initial state file at `/tmp/fix-and-remediate-<ref>.json`:
 
 Every later "update state to `{...}`" below sets only the named fields; keep the rest (`ref`, `prNumber`, `branch`), because `/parallel-fix-bugs` reads them from this file.
 
+## Step 1b: GitHub push-access preflight
+
+Before any investigation or TDD: the fix only counts once it is pushed and a PR is open, and in #309 every worker did the whole fix, failed at `git push`, and lost the work. Each check is its own Bash call; never print a token.
+1. `env -u GH_TOKEN gh api repos/MrsBohemian/Cholobots --jq .permissions.push` must print `true` (gh is authenticated and the token can push).
+2. `git push --dry-run upstream HEAD:refs/heads/cholobots-push-probe` must exit 0 (git can authenticate to `upstream`; a dry run creates nothing).
+
+If either fails, update state to `{"phase": "escalated", "escalationReason": "no GitHub push access: <which check failed and its first error line>"}` and go straight to Step 4. In container mode the token comes from the host (`CHOLOBOTS_CONTAINER_GH_TOKEN`, else `GH_TOKEN`) and `launch.sh --require-push-access` already checked it, so a failure here means the credential changed since the launch.
+
 ## Step 2: Fix the bug (fix-single-bug steps)
 
 Follow the fix-single-bug workflow:
