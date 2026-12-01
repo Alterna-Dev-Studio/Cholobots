@@ -130,7 +130,7 @@ Co-Authored-By: <your session's model> <noreply@anthropic.com>"
 ```
 Use your own session's attribution trailer; see `.claude/skills/shared/commit-attribution.md`.
 
-Do NOT push. The orchestrator pushes after all tasks are done.
+**Push after every commit**, per [`../shared/early-draft-pr.md`](../shared/early-draft-pr.md) section 2: verify `git -C <wt> branch --show-current` prints `<branch-name>`, then `git -C <wt> push upstream <branch-name>` (`git -C <wt> push -u upstream <branch-name>` when the branch has no upstream). Retry once on failure. If it still fails, remember the stderr and report `BLOCKED: push failed: <stderr>` in Step 7. The commit stays and Step 6 still closes the task, because the work is done and the orchestrator's safety net retries the push.
 
 ## Step 6: Mark task done
 
@@ -154,6 +154,7 @@ The report MUST include:
 
 - Which task was implemented (subject and ref)
 - Commit SHA
+- `Pushed: yes` or `Pushed: no (<error>)`, with `BLOCKED: push failed: <stderr>` on its own line when the push failed
 - Files changed
 - Check results: compile check, unit tests (pass/fail counts, or "no test suite yet (#34)"), lint (or "#33"), and whether manual test steps were posted on the task
 - **`Task status updated to Closed: ✅`**, or `❌` with the specific error
@@ -171,8 +172,7 @@ Omitting the "Task status updated" line (outside a `GATED:` report) or reporting
 
 ## What this skill does NOT do
 
-- Does NOT push (the orchestrator does)
-- Does NOT create PRs (`finalize-story-pr` does)
+- Does NOT create PRs (the orchestration skill opens the draft, `finalize-story-pr` marks it ready)
 - Does NOT update story status (the orchestrator does)
 - Does NOT implement or close a gated task
 - Does NOT implement more than one task per invocation
