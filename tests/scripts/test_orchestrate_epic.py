@@ -24,9 +24,16 @@ from orchestrate_epic import (
     SMOKE_CMD,
     detect_transient_exit,
     determine_outcome,
+    pr_is_draft,
     read_log_tail,
 )
 from conftest import make_host_repo
+
+
+@pytest.fixture(autouse=True)
+def _prs_are_not_drafts(monkeypatch):
+    """No test reaches a real gh (it is authenticated against the real repo)."""
+    monkeypatch.setattr(Orchestrator, "_pr_is_draft", lambda self, pr: False)
 
 
 # ── determine_outcome tests ─────────────────────────────────────────
@@ -3594,3 +3601,129 @@ class TestLaunchRequiresPushAccessInTheContainer:
 
     def test_a_dry_run_does_not(self, tmp_path, monkeypatch):
         assert self._launch_args(tmp_path, monkeypatch, dry_run=True) == ("/tmp/x/story-101", "main")
+
+
+# ── draft PRs are not complete ──────────────────────────────────────
+
+
+class TestPrIsDraft:
+    """pr_is_draft answers True / False, or None when gh cannot say."""
+
+    @staticmethod
+    def _run(returncode=0, stdout="", raises=None):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append((cmd, kw))
+            if raises:
+                raise raises
+            return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+        return run, calls
+
+    def test_true_is_a_draft(self):
+        assert pr_is_draft(42, run=self._run(stdout="true\n")[0]) is True
+
+    def test_false_is_not_a_draft(self):
+        assert pr_is_draft("42", run=self._run(stdout="false\n")[0]) is False
+
+    @pytest.mark.parametrize("returncode,stdout", [(1, "true"), (0, ""), (0, "maybe")])
+    def test_failure_or_garbage_is_unknown(self, returncode, stdout):
+        assert pr_is_draft(42, run=self._run(returncode, stdout)[0]) is None
+
+    @pytest.mark.parametrize("exc", [
+        subprocess.TimeoutExpired("gh", 30), OSError("no gh"),
+    ])
+    def test_timeout_or_oserror_is_unknown(self, exc):
+        assert pr_is_draft(42, run=self._run(raises=exc)[0]) is None
+
+    def test_asks_gh_for_the_pr_in_the_pipeline_repo_with_a_timeout(self):
+        run, calls = self._run(stdout="false")
+        pr_is_draft(42, run=run)
+        cmd, kw = calls[0]
+        assert cmd[:4] == ["env", "-u", "GH_TOKEN", "gh"]
+        assert cmd[4:7] == ["pr", "view", "42"]
+        assert "isDraft" in cmd and "--repo" in cmd
+        assert kw["timeout"] > 0
+
+
+class TestSuccessOutcomeWithDraftPr:
+    """A success outcome whose PR is still a draft is unreviewable, so it
+    escalates and dependents are not unblocked."""
+
+    def _orch(self, tmp_path, monkeypatch, record, draft):
+        orch, mock_bin = _make_orchestrator(tmp_path, refs=(101, 102))
+        _write_script(mock_bin / "teardown.sh", "exit 0\n")
+        (tmp_path / "fully-implement-101.json").write_text(json.dumps(record))
+        orch.sm.update_story(101, status="active", pid=None)
+        orch.sm.update_story(102, dependencies=[101])
+        monkeypatch.setattr(Orchestrator, "_pr_is_draft", lambda self, pr: draft)
+        monkeypatch.setattr("orchestrate_epic.is_agent_process", lambda pid: False)
+        return orch
+
+    def test_complete_with_draft_pr_escalates_and_skips_dependents(
+            self, tmp_path, monkeypatch, capsys):
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "complete", "prNumber": 42}, draft=True)
+
+        orch.check_completions()
+
+        story = orch.sm.get_story(101)
+        assert story["status"] == "escalated"
+        assert story["outcome"] == "draft_pr"
+        assert story["prNumber"] == 42
+        assert orch.sm.get_story(102)["status"] == "skipped"
+        out = capsys.readouterr()
+        assert "COMPLETED:101:escalated:42" in out.out
+        assert "still a draft" in out.err
+
+    def test_handed_off_with_draft_pr_escalates(self, tmp_path, monkeypatch):
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "monitoring", "prNumber": 42}, draft=True)
+
+        orch.check_completions()
+
+        story = orch.sm.get_story(101)
+        assert story["status"] == "escalated"
+        assert story["outcome"] == "draft_pr"
+
+    def test_complete_with_ready_pr_stays_complete(self, tmp_path, monkeypatch):
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "complete", "prNumber": 42}, draft=False)
+
+        orch.check_completions()
+
+        story = orch.sm.get_story(101)
+        assert story["status"] == "complete"
+        assert story["outcome"] == "complete"
+
+    def test_draft_lookup_failure_keeps_the_outcome(self, tmp_path, monkeypatch, capsys):
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "complete", "prNumber": 42}, draft=None)
+
+        orch.check_completions()
+
+        assert orch.sm.get_story(101)["status"] == "complete"
+        assert "draft state" in capsys.readouterr().err
+
+    def test_escalated_outcome_is_never_looked_up(self, tmp_path, monkeypatch):
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "escalated", "prNumber": 42}, draft=True)
+        monkeypatch.setattr(
+            Orchestrator, "_pr_is_draft",
+            lambda self, pr: pytest.fail("escalated outcomes must not query gh"))
+
+        orch.check_completions()
+
+        assert orch.sm.get_story(101)["outcome"] == "escalated"
+
+    def test_resume_applies_the_same_guard(self, tmp_path, monkeypatch):
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "complete", "prNumber": 42}, draft=True)
+        monkeypatch.setattr(orch, "_handle_transient_exit", lambda story: False)
+
+        orch._resume()
+
+        story = orch.sm.get_story(101)
+        assert story["status"] == "escalated"
+        assert story["outcome"] == "draft_pr"
+        assert orch.sm.get_story(102)["status"] == "skipped"

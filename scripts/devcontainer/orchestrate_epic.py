@@ -531,6 +531,23 @@ class StateManager:
 PROC_ROOT = "/proc"
 
 
+def pr_is_draft(pr_number, run=subprocess.run):
+    """Return True/False for the PR's draft state, or None when gh cannot say.
+
+    Same contract as remediate_pr.pr_is_draft: a lookup failure is unknown, not
+    "ready", so callers keep their current outcome instead of guessing.
+    """
+    cmd = gh_cmd("pr", "view", str(pr_number), "--json", "isDraft", "-q", ".isDraft")
+    try:
+        result = run(cmd, capture_output=True, text=True, timeout=RUN_CMD_TIMEOUT_SECONDS)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    out = (result.stdout or "").strip()
+    if result.returncode != 0 or out not in ("true", "false"):
+        return None
+    return out == "true"
+
+
 def valid_pr_number(pr):
     """Return `pr` as a string when it is a positive integer, else None.
 
@@ -870,6 +887,27 @@ class HostRepoBaseMixin:
 
     repo_root: Path
     git_lock: threading.RLock
+
+    def _pr_is_draft(self, pr):
+        """Test seam over pr_is_draft: True, False, or None when gh cannot say."""
+        return pr_is_draft(pr)
+
+    def _downgrade_draft_pr(self, label, ref, outcome, pr):
+        """Return the outcome to record: a success whose PR is still a draft is escalated.
+
+        `label` names the item in the log ("Story"/"Bug"). Only success outcomes
+        with a PR are looked up; a lookup failure keeps the outcome.
+        """
+        if outcome not in SUCCESS_OUTCOMES or pr == "none":
+            return outcome
+        draft = self._pr_is_draft(pr)
+        if draft is None:
+            log(f"WARNING: {label} {ref}: could not read the draft state of PR #{pr}; keeping outcome {outcome}")
+            return outcome
+        if draft:
+            log(f"{label} {ref}: PR #{pr} is still a draft -- marking as escalated")
+            return "escalated"
+        return outcome
 
     def _run_git(self, *args, timeout=15):
         """Run a git command against the host repo (not a story's clone) and
@@ -1726,8 +1764,13 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 log(f"Story {ref} reported complete but created no PR — marking as error")
                 outcome = "error"
 
+            outcome_label = None
+            downgraded = self._downgrade_draft_pr("Story", ref, outcome, pr)
+            if downgraded != outcome:
+                outcome, outcome_label = downgraded, "draft_pr"
+
             if outcome != "error":
-                self._finish_story(story, outcome, pr, branch=branch)
+                self._finish_story(story, outcome, pr, outcome_label=outcome_label, branch=branch)
             elif no_pr_downgrade:
                 # Terminal error: agent exited claiming completion without creating a PR.
                 # Do not retry — mark as error and cascade-skip dependents.
@@ -2204,7 +2247,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                     del self.launch_threads[ref]
 
     def check_completions(self):
-        """Check active stories for process completion."""
+        """Check active stories for process completion.
+
+        A success outcome (complete, handed_off) whose PR is still a draft is
+        escalated with outcome `draft_pr`: unreviewable work must not unblock
+        dependents. A failed draft lookup keeps the outcome.
+        """
         for story in list(self.sm.stories_with_status("active")):
             ref = story["ref"]
             pid = story.get("pid")
@@ -2245,11 +2293,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 log(f"Story {ref} reported complete but created no PR — marking as error")
                 outcome = "error"
 
-            self._finish_story(
-                story, outcome, pr,
-                outcome_label="no_pr_created" if no_pr_downgrade else None,
-                branch=branch,
-            )
+            outcome_label = "no_pr_created" if no_pr_downgrade else None
+            downgraded = self._downgrade_draft_pr("Story", ref, outcome, pr)
+            if downgraded != outcome:
+                outcome, outcome_label = downgraded, "draft_pr"
+
+            self._finish_story(story, outcome, pr, outcome_label=outcome_label, branch=branch)
 
     def _finish_dry_run_story(self, story, proc):
         """Record a dry-run story's smoke result. Nothing is torn down."""

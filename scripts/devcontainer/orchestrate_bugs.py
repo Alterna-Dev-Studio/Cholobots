@@ -824,6 +824,11 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 log(f"Bug {ref} reported complete but created no PR — marking as error")
                 outcome = "error"
 
+            outcome_label = outcome
+            downgraded = self._downgrade_draft_pr("Bug", ref, outcome, pr)
+            if downgraded != outcome:
+                outcome, outcome_label = downgraded, "draft_pr"
+
             if outcome != "error":
                 try:
                     pr_value = None if pr == "none" else int(pr)
@@ -835,10 +840,10 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 status = "complete" if outcome == "already_closed" else outcome
                 self.sm.update_bug(
                     ref,
-                    status=status, outcome=outcome,
+                    status=status, outcome=outcome_label,
                     completedAt=utcnow_iso(), prNumber=pr_value, pid=None,
                 )
-                self._teardown_finished(ref, bug["clonePath"], outcome)
+                self._teardown_finished(ref, bug["clonePath"], outcome_label)
                 emit(f"COMPLETED:{ref}:{outcome}:{pr}")
             elif no_pr_downgrade:
                 self.sm.update_bug(
@@ -1049,7 +1054,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                     del self.launch_threads[ref]
 
     def check_completions(self):
-        """Check active bugs for process completion."""
+        """Check active bugs for process completion.
+
+        A `complete` outcome whose PR is still a draft is escalated with outcome
+        `draft_pr`: the fix was never marked ready, so it is not done. A failed
+        draft lookup keeps the outcome.
+        """
         for bug in list(self.sm.bugs_with_status("active")):
             ref = bug["ref"]
             pid = bug.get("pid")
@@ -1086,6 +1096,9 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             # the distinct outcome label for auditability.
             status = "complete" if outcome == "already_closed" else outcome
             outcome_label = "no_pr_created" if no_pr_downgrade else outcome
+            downgraded = self._downgrade_draft_pr("Bug", ref, outcome, pr)
+            if downgraded != outcome:
+                outcome, outcome_label, status = downgraded, "draft_pr", downgraded
             self.sm.update_bug(
                 ref,
                 status=status, outcome=outcome_label,

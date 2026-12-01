@@ -121,12 +121,15 @@ def tmp_env(tmp_path, monkeypatch):
         'exit 0\n'
     )
     (mock_bin / "docker").chmod(0o755)
-    # Fake gh: grants push to the push-access check without reaching GitHub;
-    # every other gh call goes to the real gh, as before.
+    # Fake gh: grants push to the push-access check and reports every PR as
+    # ready for review without reaching GitHub; every other gh call goes to the
+    # real gh, as before.
     real_gh = shutil.which("gh") or "false"
     (mock_bin / "gh").write_text(
         '#!/usr/bin/env bash\n'
         '[[ "$1" == "api" && "$3" == "--jq" && "$4" == ".permissions.push" ]] && { echo true; exit 0; }\n'
+        # The draft check on a finished story's PR: always ready for review.
+        '[[ "$1" == "pr" && "$2" == "view" && "$*" == *"--json isDraft"* ]] && { echo false; exit 0; }\n'
         f'exec "{real_gh}" "$@"\n'
     )
     (mock_bin / "gh").chmod(0o755)
