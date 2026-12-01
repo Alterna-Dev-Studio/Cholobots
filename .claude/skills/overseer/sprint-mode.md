@@ -140,7 +140,7 @@ Sprint items **absent from the diagram** are ordered LAST and flagged "no diagra
   `batch-loop.md`'s **Base selection**: the spawn passes that upstream's recorded `featureBranch`
   as `fix-single-bug`'s positional base (`'<ref> <featureBranch>'`), and the item row records it as
   `baseBranch`. Its PR targets that branch; `/merge-train` retargets it onto `main` once the parent
-  lands. Never merge it into the story branch by hand: `taiga-sync` skips a PR that was not merged
+  lands. Like every item, it is merged by `/merge-train` only after Jon's Gate B review has moved the bug to a closed status (`scripts/merge_train.py` skips an item that is not Done/Closed), so the hand-back names that step. Never merge it into the story branch by hand: `taiga-sync` skips a PR that was not merged
   into `main`. A bug resumed in `fixing` is re-spawned with its recorded `baseBranch` (after a
   state-file loss, the `baseRefName` of its open draft PR), never without it. **Reconcile before
   every spawn or resume:** read the draft PR's live `baseRefName` (`env -u GH_TOKEN gh pr view <n>
