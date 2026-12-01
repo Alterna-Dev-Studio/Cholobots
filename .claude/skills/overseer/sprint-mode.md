@@ -26,8 +26,8 @@ run), `Read` **both** this file **and** [`batch-loop.md`](batch-loop.md), and ec
 `get_sprint_board(project=39, sprint=<arg>, with_tasks=false)` — the workflow server resolves an id
 or an exact name and returns the milestone's `id`, name, and its stories.
 
-- **No match** → stop and say so. Project 39 has no milestones yet, so this is today's outcome
-  until Jon plans one (`plan_sprint`).
+- **No match** → stop and say so. Project 39 uses milestones; their names and dates live in
+  Taiga, not in this file (`../shared/taiga-project.md`).
 - The workflow server has no milestone-listing tool, so there is no substring match and no
   multiple-match case; ask the human for the exact name when the lookup misses
   (`AskUserQuestion`; under `overseer-conductor`: stop-and-report).
@@ -232,9 +232,10 @@ type, and re-parse the recorded wiki page (`wikiSlug`) rather than re-running di
 
 ## Known limitations
 
-**No milestones and no sprint diagrams yet.** Project 39 has no milestones, so S1 misses until Jon
-plans one, and none of its wiki pages carries a `## Dependency Diagram` section, so a real sprint
-run lands on the confirmed-fallback (ref-ascending) path. Authoring those pages is separate work.
+**No sprint diagrams yet.** None of the wiki pages S3 considers carries a sprint
+`## Dependency Diagram` section (the one on `cross-project-execution-order` is the namespaced
+roadmap, which S3 excludes), so a real sprint run lands on the confirmed-fallback (ref-ascending)
+path until someone writes one. Authoring those pages is separate work.
 
 **Exact milestone names only.** The workflow server resolves a milestone by id or exact name and
 has no listing tool, so S1 cannot rank or offer candidates the way a listing would.
