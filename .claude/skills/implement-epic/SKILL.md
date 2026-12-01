@@ -616,6 +616,7 @@ to run `scripts/supabase-local.sh prune`. The scratch `integration-<ref>` worktr
 - `LAUNCH_FAIL:<ref>:<reason>` → The container or clone could not be prepared (`no GitHub push access inside the container` when `launch.sh --require-push-access` found gh or git unable to push)
 - `PUSH_ACCESS_FAIL:<reason>` → The container token cannot push (missing, rejected, or read-only); nothing more is launched and the run exits 3 with the state file still `running`
 - `SLOT_FILLED:<active>:<queued>` → A freed slot took the next ready story
+- `DRAFT_PR:<ref>:<n>` → Emitted right after the `COMPLETED` line of an `escalated` story whose state file carried `draftPrNumber: <n>` (an escalation before `gh pr ready`); stored as `draftPrNumber` in the epic state file, separate from `prNumber`, so the partial-work draft is reported but never counted as a reviewable PR
 - `COMPLETED:<ref>:<outcome>:<pr>` → Story finished; `<outcome>` is `complete`, `handed_off` (a success) or `escalated`; `teardown_failed` (a resume could not remove the story's container, so it is a terminal error, not requeued; its dependents are skipped). A story that finished but whose container could not be removed keeps its outcome and gets `teardownFailed: true` in the state file
 - `FAILED:<ref>:<reason>` → Error outcome (`no_pr_created`, `agent_incomplete`)
 - `SKIPPED:<ref>:dependency_failed:<failed_ref>` → Skipped because a dependency did not succeed

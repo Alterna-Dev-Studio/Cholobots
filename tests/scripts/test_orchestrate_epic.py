@@ -3676,6 +3676,22 @@ class TestSuccessOutcomeWithDraftPr:
         assert "COMPLETED:101:escalated:42" in out.out
         assert "still a draft" in out.err
 
+    def test_pre_ready_escalation_keeps_the_draft_apart_from_prnumber(
+            self, tmp_path, monkeypatch, capsys):
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "escalated", "prNumber": None, "draftPrNumber": 42},
+                          draft=True)
+
+        orch.check_completions()
+
+        story = orch.sm.get_story(101)
+        assert story["status"] == "escalated"
+        assert story["prNumber"] is None
+        assert story["draftPrNumber"] == 42
+        out = capsys.readouterr().out
+        assert "COMPLETED:101:escalated:none" in out
+        assert "DRAFT_PR:101:42" in out
+
     def test_handed_off_with_draft_pr_escalates(self, tmp_path, monkeypatch):
         orch = self._orch(tmp_path, monkeypatch,
                           {"phase": "monitoring", "prNumber": 42}, draft=True)

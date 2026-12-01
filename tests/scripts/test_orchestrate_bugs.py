@@ -474,7 +474,7 @@ class TestResumeResetDeadProcesses:
         # Mock determine_outcome to return error
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp": ("error", "none", None),
+            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("error", "none", None),
         )
 
         orch._resume()
@@ -800,7 +800,7 @@ class TestCompletionsReapedDuringInFlightLaunch:
         monkeypatch.setattr(orch, "_teardown", lambda path: True)
         monkeypatch.setattr(
             orchestrate_bugs, "determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp": ("complete", "55", None),
+            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("complete", "55", None),
         )
 
         release = threading.Event()
@@ -1204,7 +1204,7 @@ class TestFailedTeardownKeepsBugOutOfCirculation:
         orch.sm.update_bug(101, status="active", pid=99999, containerId="abc123")
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp": (outcome, pr, None),
+            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: (outcome, pr, None),
         )
 
         orch.check_completions()
@@ -1219,7 +1219,7 @@ class TestFailedTeardownKeepsBugOutOfCirculation:
         orch.sm.update_bug(101, status="active", pid=99999, containerId="abc123")
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp": ("complete", "none", None),
+            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("complete", "none", None),
         )
 
         orch.check_completions()
@@ -1233,7 +1233,7 @@ class TestFailedTeardownKeepsBugOutOfCirculation:
         orch.sm.update_bug(101, status="active", pid=99999)
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp": ("complete", "42", None),
+            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("complete", "42", None),
         )
 
         orch.check_completions()
@@ -1682,7 +1682,7 @@ class TestFailedTeardownBlocksARetry:
         monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp": ("error", "none", None),
+            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("error", "none", None),
         )
         monkeypatch.setattr(orch, "_teardown", lambda path: False)
 
@@ -1709,7 +1709,7 @@ class TestResumeMapsAlreadyClosedToComplete:
         monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp":
+            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None:
                 ("already_closed", "none", None),
         )
         monkeypatch.setattr(orch, "_teardown", lambda path: True)
@@ -1902,7 +1902,7 @@ class TestTeardownSavesUnpushedWork:
         monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp": ("escalated", "none", None),
+            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("escalated", "none", None),
         )
 
         orch.check_completions()
@@ -2144,7 +2144,7 @@ class TestPushAccessGate:
         monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp": ("complete", "77", None),
+            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("complete", "77", None),
         )
         monkeypatch.setattr(orch, "_teardown", lambda path: True)
 
@@ -2243,6 +2243,34 @@ class TestCompleteWithDraftPrEscalates:
         out = capsys.readouterr()
         assert "COMPLETED:101:draft_pr:42" in out.out
         assert "still a draft" in out.err
+
+    def test_pre_ready_escalation_keeps_the_draft_apart_from_prnumber(
+            self, tmp_path, monkeypatch, capsys):
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "escalated", "prNumber": None, "draftPrNumber": 42},
+                          draft=True)
+
+        orch.check_completions()
+
+        bug = orch.sm.get_bug(101)
+        assert bug["status"] == "escalated"
+        assert bug["prNumber"] is None
+        assert bug["draftPrNumber"] == 42
+        out = capsys.readouterr().out
+        assert "COMPLETED:101:escalated:none" in out
+        assert "DRAFT_PR:101:42" in out
+
+    def test_pre_ready_escalation_keeps_the_draft_on_resume(self, tmp_path, monkeypatch):
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "escalated", "prNumber": None, "draftPrNumber": 42},
+                          draft=True)
+        monkeypatch.setattr(orch, "_teardown_finished", lambda *a, **k: None)
+
+        orch._resume()
+
+        bug = orch.sm.get_bug(101)
+        assert bug["prNumber"] is None
+        assert bug["draftPrNumber"] == 42
 
     def test_ready_pr_stays_complete(self, tmp_path, monkeypatch):
         orch = self._orch(tmp_path, monkeypatch,

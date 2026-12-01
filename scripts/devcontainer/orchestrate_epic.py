@@ -207,6 +207,7 @@ class StoryRecord(TypedDict):
     completedAt: str | None
     outcome: str | None
     prNumber: Any
+    draftPrNumber: NotRequired[int | None]
     containerId: str | None
     launchAttempts: int
     transientRetries: NotRequired[int]
@@ -604,6 +605,18 @@ def is_agent_process(pid):
     return any(os.path.basename(t) == "exec-skill.sh" for t in (result.stdout or "").split())
 
 
+def note_draft_pr(draft_out, state):
+    """Copy a state file's draftPrNumber into `draft_out` (a dict, or None to skip).
+
+    draftPrNumber is the early draft PR of a run that has not reached `gh pr ready`
+    (docs: .claude/skills/shared/early-draft-pr.md). It is kept apart from prNumber
+    so a draft is never mistaken for a reviewable PR, but determine_outcome deletes
+    the state file, so the number has to be carried out before that.
+    """
+    if draft_out is not None:
+        draft_out["draftPrNumber"] = valid_pr_number(state.get("draftPrNumber")) or "none"
+
+
 def _classify_phase(phase, pr):
     """Classify a state file phase into an outcome.
 
@@ -630,14 +643,15 @@ def _classify_phase(phase, pr):
     return None, None
 
 
-def determine_outcome(ref, log_file, container_id=None, state_dir=None):
+def determine_outcome(ref, log_file, container_id=None, state_dir=None, draft_out=None):
     """Determine the outcome of a completed story process.
 
     Returns (outcome, pr_number, escalation_reason, branch). escalation_reason
     is non-None only when a non-terminal phase was downgraded to escalated.
     branch is the story's feature branch (from the state file's
     "featureBranch" key) when available, else None — the log-scan fallback
-    never recovers it.
+    never recovers it. When `draft_out` is a dict, it receives "draftPrNumber"
+    ("none"-or-digits string) from the state file, never counted as the PR.
     """
     outcome = "error"
     pr_number = "none"
@@ -660,6 +674,7 @@ def determine_outcome(ref, log_file, container_id=None, state_dir=None):
                 phase = story_state.get("phase", "")
                 pr = story_state.get("prNumber")
                 branch = story_state.get("featureBranch")
+                note_draft_pr(draft_out, story_state)
 
                 pr_number = valid_pr_number(pr) or "none"
 
@@ -691,6 +706,7 @@ def determine_outcome(ref, log_file, container_id=None, state_dir=None):
                 phase = story_state.get("phase", "")
                 pr = story_state.get("prNumber")
                 branch = story_state.get("featureBranch")
+                note_draft_pr(draft_out, story_state)
 
                 pr_number = valid_pr_number(pr) or "none"
 
@@ -1749,10 +1765,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             if self._handle_transient_exit(story):
                 continue
 
+            draft_out = {}
             outcome, pr, esc_reason, branch = determine_outcome(
                 ref, story.get("logFile"), story.get("containerId"),
-                state_dir=str(self.state_dir),
+                state_dir=str(self.state_dir), draft_out=draft_out,
             )
+            draft_pr = draft_out.get("draftPrNumber", "none")
 
             if esc_reason:
                 log(f"Story {ref} exited with non-terminal phase — marking as escalated ({esc_reason})")
@@ -1770,11 +1788,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 outcome, outcome_label = downgraded, "draft_pr"
 
             if outcome != "error":
-                self._finish_story(story, outcome, pr, outcome_label=outcome_label, branch=branch)
+                self._finish_story(story, outcome, pr, outcome_label=outcome_label, branch=branch,
+                               draft_pr=draft_pr)
             elif no_pr_downgrade:
                 # Terminal error: agent exited claiming completion without creating a PR.
                 # Do not retry — mark as error and cascade-skip dependents.
-                self._finish_story(story, "error", pr, outcome_label="no_pr_created")
+                self._finish_story(story, "error", pr, outcome_label="no_pr_created", draft_pr=draft_pr)
             else:
                 # Transient error (e.g., process crashed): reset to queued for retry
                 if self._requeue_after_teardown(story, pid=None):
@@ -1903,7 +1922,8 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             log(f"Story {ref}: non-integer prNumber '{pr}', treating as None")
             return None
 
-    def _finish_story(self, story, outcome, pr, outcome_label=None, keep_clone=False, branch=None):
+    def _finish_story(self, story, outcome, pr, outcome_label=None, keep_clone=False, branch=None,
+                      draft_pr="none"):
         """Move a story to its terminal state: persist, tear down, emit, cascade.
 
         `outcome` is what COMPLETED reports and what decides the status (a
@@ -1911,7 +1931,9 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
         distinct label is preserved in state) and whether dependents are
         cascade-skipped. `outcome_label` is the stored outcome when it differs
         from the reported one (e.g. no_pr_created, rate_limit_exhausted).
-        `branch` is the story's feature branch, when known. The clone is kept for
+        `branch` is the story's feature branch, when known. `draft_pr` is the
+        "none"-or-digits early draft PR number, stored as draftPrNumber so an
+        escalation before `gh pr ready` still reports the partial-work PR. The clone is kept for
         the error and escalated outcomes whatever `keep_clone` says.
         """
         ref = story["ref"]
@@ -1928,6 +1950,7 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             status=status, outcome=outcome_label or outcome,
             completedAt=utcnow_iso(), prNumber=self._pr_number_value(ref, pr), pid=None,
             branch=branch, holdsPreservedWork=keep_clone,
+            draftPrNumber=self._pr_number_value(ref, draft_pr),
         )
         if not self._teardown(story["clonePath"], story.get("containerId"), keep_clone=keep_clone):
             # The work is finished (the PR exists), so the outcome stands and
@@ -1939,6 +1962,8 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             self.sm.update_story(ref, teardownFailed=True)
         self.child_procs.pop(ref, None)
         emit(f"COMPLETED:{ref}:{outcome}:{pr}")
+        if outcome == "escalated" and draft_pr != "none":
+            emit(f"DRAFT_PR:{ref}:{draft_pr}")
         if outcome in ("error", "escalated"):
             for skipped_ref in self.sm.cascade_skip(ref):
                 emit(f"SKIPPED:{skipped_ref}:dependency_failed:{ref}")
@@ -2277,10 +2302,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             if self._handle_transient_exit(story):
                 continue
 
+            draft_out = {}
             outcome, pr, esc_reason, branch = determine_outcome(
                 ref, story.get("logFile"), story.get("containerId"),
-                state_dir=str(self.state_dir),
+                state_dir=str(self.state_dir), draft_out=draft_out,
             )
+            draft_pr = draft_out.get("draftPrNumber", "none")
 
             if esc_reason:
                 log(f"Story {ref} exited with non-terminal phase — marking as escalated ({esc_reason})")
@@ -2298,7 +2325,8 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             if downgraded != outcome:
                 outcome, outcome_label = downgraded, "draft_pr"
 
-            self._finish_story(story, outcome, pr, outcome_label=outcome_label, branch=branch)
+            self._finish_story(story, outcome, pr, outcome_label=outcome_label, branch=branch,
+                               draft_pr=draft_pr)
 
     def _finish_dry_run_story(self, story, proc):
         """Record a dry-run story's smoke result. Nothing is torn down."""

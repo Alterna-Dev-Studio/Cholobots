@@ -213,7 +213,11 @@ def log(msg):
     print(f"[remediate-pr] {msg}", file=sys.stderr, flush=True)
 
 
-def run_cmd(cmd, check=True, capture=True):
+# A stalled gh must not hang unattended remediation before its bounded stability check.
+PR_DRAFT_LOOKUP_TIMEOUT_SECONDS = 30
+
+
+def run_cmd(cmd, check=True, capture=True, timeout=None):
     """Run a command as an argv list, returning (returncode, stdout, stderr).
 
     Accepts either a list of strings (preferred) or a single string (split via shlex).
@@ -226,6 +230,7 @@ def run_cmd(cmd, check=True, capture=True):
         shell=False,
         capture_output=capture,
         text=True,
+        timeout=timeout,
     )
     if check and result.returncode != 0:
         raise subprocess.CalledProcessError(
@@ -240,13 +245,17 @@ def run_cmd(cmd, check=True, capture=True):
 
 def pr_is_draft(pr_number):
     """Return True/False for the PR's draft state, or None when gh cannot say."""
-    rc, out, _ = run_cmd(
-        [
-            "env", "-u", "GH_TOKEN", "gh", "pr", "view", str(pr_number),
-            "--repo", GH_REPO, "--json", "isDraft", "-q", ".isDraft",
-        ],
-        check=False,
-    )
+    try:
+        rc, out, _ = run_cmd(
+            [
+                "env", "-u", "GH_TOKEN", "gh", "pr", "view", str(pr_number),
+                "--repo", GH_REPO, "--json", "isDraft", "-q", ".isDraft",
+            ],
+            check=False,
+            timeout=PR_DRAFT_LOOKUP_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if rc != 0 or out not in ("true", "false"):
         return None
     return out == "true"

@@ -2,6 +2,7 @@
 # ABOUTME: Verifies argument parsing, state management, escalation logic, action-request writing, and exit codes.
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -1056,7 +1057,7 @@ def _seed_state(tmp_path, phase):
 def _fake_gh(commands, draft_reply):
     """run_cmd fake: answers the isDraft query with draft_reply, everything else is STABLE."""
 
-    def fake_run_cmd(cmd, check=True, capture=True):
+    def fake_run_cmd(cmd, check=True, capture=True, timeout=None):
         commands.append(cmd)
         if "isDraft" in cmd:
             return draft_reply
@@ -1081,8 +1082,30 @@ class TestPrIsDraft:
         ],
     )
     def test_maps_gh_output(self, monkeypatch, reply, expected):
-        monkeypatch.setattr("remediate_pr.run_cmd", lambda cmd, check=True, capture=True: reply)
+        monkeypatch.setattr("remediate_pr.run_cmd", lambda cmd, check=True, capture=True, timeout=None: reply)
         assert _REAL_PR_IS_DRAFT(42) is expected
+
+    @pytest.mark.parametrize(
+        "exc",
+        [subprocess.TimeoutExpired(cmd="gh", timeout=30), FileNotFoundError("gh"), PermissionError("gh")],
+    )
+    def test_unavailable_or_stalled_gh_is_unknown(self, monkeypatch, exc):
+        def raising(cmd, check=True, capture=True, timeout=None):
+            raise exc
+
+        monkeypatch.setattr("remediate_pr.run_cmd", raising)
+        assert _REAL_PR_IS_DRAFT(42) is None
+
+    def test_lookup_passes_a_finite_timeout(self, monkeypatch):
+        seen = {}
+
+        def fake(cmd, check=True, capture=True, timeout=None):
+            seen["timeout"] = timeout
+            return (0, "false", "")
+
+        monkeypatch.setattr("remediate_pr.run_cmd", fake)
+        _REAL_PR_IS_DRAFT(42)
+        assert isinstance(seen["timeout"], (int, float)) and 0 < seen["timeout"] <= 120
 
     def test_queries_the_pipeline_repo_without_gh_token(self, monkeypatch):
         commands = []
@@ -1101,11 +1124,13 @@ class TestDraftPrRefused:
 
     def test_draft_pr_exits_error_without_monitoring(self, monkeypatch, tmp_path, capsys):
         state_path = str(tmp_path / "remediate-pr-42.json")
-        action_path = "/tmp/remediate-pr-42-action.json"
-        if os.path.exists(action_path):
-            os.remove(action_path)
         commands = []
         monkeypatch.setattr("remediate_pr.run_cmd", _fake_gh(commands, (0, "true", "")))
+        # Stub, never touch the shared /tmp/remediate-pr-42-action.json of a live run.
+        monkeypatch.setattr(
+            "remediate_pr.write_action_request",
+            lambda *a, **k: pytest.fail("a draft must not write an action request"),
+        )
         monkeypatch.setattr("sys.argv", ["remediate_pr.py", "42"])
         original_init = StateManager.__init__
         monkeypatch.setattr(
@@ -1115,7 +1140,6 @@ class TestDraftPrRefused:
         assert main() == EXIT_ERROR
 
         assert not any("monitor-pr-stability.sh" in str(c) for c in commands)
-        assert not os.path.exists(action_path)
         assert "draft" in capsys.readouterr().err
         with open(state_path) as f:
             assert json.load(f)["phase"] == "monitoring"
