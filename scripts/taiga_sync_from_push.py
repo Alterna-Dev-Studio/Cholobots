@@ -99,6 +99,41 @@ def fetch_merged_children(branch, token, repo=UPSTREAM_REPO):
         page += 1
 
 
+def fetch_label_events(number, token, repo=UPSTREAM_REPO):
+    """Every issue event of a PR, oldest first, across all pages; callers read the label ones."""
+    events = []
+    page = 1
+    while True:
+        url = f"{GITHUB_API}/repos/{repo}/issues/{number}/events?per_page={PAGE_SIZE}&page={page}"
+        batch = _get_json(url, token)
+        events.extend(batch)
+        if len(batch) < PAGE_SIZE:
+            return events
+        page += 1
+
+
+def labels_at(current, events, merged_at):
+    """The label names a PR carried at `merged_at`, undoing label events made after it.
+
+    A label added after the merge is dropped, one removed after it is restored, so a
+    later relabel never triggers or suppresses a Taiga effect the merge did not.
+    """
+    cutoff = _merged_time(merged_at)
+    labels = list(current)
+    for event in reversed(events):
+        kind = event.get("event")
+        name = (event.get("label") or {}).get("name")
+        if kind not in ("labeled", "unlabeled") or not name:
+            continue
+        if _merged_time(event["created_at"]) <= cutoff:
+            continue
+        if kind == "labeled" and name in labels:
+            labels.remove(name)
+        elif kind == "unlabeled" and name not in labels:
+            labels.append(name)
+    return labels
+
+
 def _selected(pr):
     """The fields sync_pr and the sub-PR walk need, in one shape for parents and sub-PRs."""
     head = pr.get("head") or {}
@@ -147,7 +182,8 @@ def _merged_time(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def with_merged_sub_prs(prs, fetch_children, min_pr, repo=UPSTREAM_REPO, log=print):
+def with_merged_sub_prs(prs, fetch_children, min_pr, repo=UPSTREAM_REPO, log=print,
+                        fetch_events=None):
     """The given PRs, each followed depth-first by the PRs merged into its branch before it merged.
 
     A sub-PR (a stacked bug or story PR merged into another PR's branch) is synced
@@ -158,6 +194,10 @@ def with_merged_sub_prs(prs, fetch_children, min_pr, repo=UPSTREAM_REPO, log=pri
     unmerged, a sub-PR merged into the old branch is synced with the new parent.
     Only branches of `repo` are followed: a fork PR's head ref names a fork branch.
     A merged sub-PR below `min_pr` is not synced, but its own sub-PRs are followed.
+    A sub-PR's labels are rebuilt as of its merge from `fetch_events` (its issue events),
+    because it may be relabeled before its parent reaches main; without it the current
+    labels are used. A root PR below `min_pr` is not walked: the floor drops pre-floor
+    history, whose sub-PRs would otherwise be replayed with it.
     """
     seen = {pr["number"] for pr in prs}
     result = []
@@ -188,6 +228,8 @@ def with_merged_sub_prs(prs, fetch_children, min_pr, repo=UPSTREAM_REPO, log=pri
                 log(f"PR #{number} merged into {parent['branch']}, "
                     f"reaches main through #{parent['number']}")
                 sub = _selected(child)
+                if fetch_events is not None:
+                    sub["labels"] = labels_at(sub["labels"], fetch_events(number), sub["merged_at"])
                 result.append(sub)
                 walk(sub)
 
@@ -233,7 +275,8 @@ def parse_args(argv):
 
 
 def main(argv=None, run_git=default_run_git, fetch=fetch_pulls,
-         fetch_children=fetch_merged_children, run_update=default_run_update):
+         fetch_children=fetch_merged_children, run_update=default_run_update,
+         fetch_events=fetch_label_events):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     token = os.environ.get("GITHUB_TOKEN", "")
     if not token:
@@ -252,7 +295,8 @@ def main(argv=None, run_git=default_run_git, fetch=fetch_pulls,
         shas = commits_in_push(args.before or ZERO_SHA, args.after, run_git)
         print(f"{len(shas)} commit(s) in push; {MIN_PR_ENV}={min_pr}")
         prs = upstream_prs_for_commits(shas, lambda sha: fetch(sha, token), min_pr)
-        prs = with_merged_sub_prs(prs, lambda branch: fetch_children(branch, token), min_pr)
+        prs = with_merged_sub_prs(prs, lambda branch: fetch_children(branch, token), min_pr,
+                                  fetch_events=lambda number: fetch_events(number, token))
     except (GitHubError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

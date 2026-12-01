@@ -20,6 +20,7 @@ from taiga_sync_from_push import (  # noqa: E402
     GitHubError,
     commits_in_push,
     fetch_merged_children,
+    labels_at,
     fetch_pulls,
     min_pr_from_env,
     sync_pr,
@@ -288,7 +289,8 @@ def test_main_syncs_sub_pr_with_its_own_labels(monkeypatch):
     monkeypatch.delenv("TAIGA_SYNC_MIN_UPSTREAM_PR", raising=False)
     rc = sync.main(["--before", ZERO_SHA, "--after", AFTER], run_git=FakeGit(),
                    fetch=lambda sha, token: [gh_pr(20, title="#346: x", branch="feature/346-x")],
-                   fetch_children=fetch_children, run_update=run_update)
+                   fetch_children=fetch_children, run_update=run_update,
+                   fetch_events=lambda n, t: [])
 
     assert rc == 0
     assert ("feature/346-x", "tok") in looked_up
@@ -308,10 +310,71 @@ def test_main_children_github_error_is_a_red_run(monkeypatch, capsys):
     monkeypatch.setenv("GITHUB_TOKEN", "tok")
     rc = sync.main(["--before", ZERO_SHA, "--after", AFTER], run_git=FakeGit(),
                    fetch=lambda sha, token: [gh_pr(20, title="#346: x", branch="feature/346-x")],
-                   fetch_children=fetch_children, run_update=run_update)
+                   fetch_children=fetch_children, run_update=run_update,
+                   fetch_events=lambda n, t: [])
     assert rc == 1
     assert "HTTP 403" in capsys.readouterr().err
     assert run_update.calls == []
+
+
+def label_event(kind, name, created_at):
+    return {"event": kind, "label": {"name": name}, "created_at": created_at}
+
+
+def test_labels_at_undoes_label_changes_made_after_the_merge():
+    events = [
+        label_event("labeled", "mark-done-on-merge", "2026-11-09T10:00:00Z"),
+        label_event("unlabeled", "mark-done-on-merge", "2026-11-09T13:00:00Z"),
+        label_event("labeled", "close-tasks-on-merge", "2026-11-09T14:00:00Z"),
+        {"event": "assigned", "created_at": "2026-11-09T15:00:00Z"},
+    ]
+    # Merged 11:00: the done label was on, removed at 13:00; the close label was added at 14:00.
+    assert sorted(labels_at(["close-tasks-on-merge"], events, "2026-11-09T11:00:00Z")) == [
+        "mark-done-on-merge"]
+
+
+def test_labels_at_keeps_changes_made_at_or_before_the_merge():
+    events = [label_event("labeled", "mark-done-on-merge", "2026-11-09T11:00:00Z")]
+    assert labels_at(["mark-done-on-merge"], events, "2026-11-09T11:00:00Z") == ["mark-done-on-merge"]
+
+
+def test_sub_pr_labels_are_those_at_its_merge_not_current():
+    child = gh_pr(21, title="fix(#361): y", base="feature/346-x", branch="fix/361-y",
+                  labels=("mark-done-on-merge",), merged_at="2026-11-09T11:00:00Z")
+    events = {21: [label_event("labeled", "mark-done-on-merge", "2026-11-09T13:00:00Z")]}
+    prs = with_merged_sub_prs([parent_pr()], fake_children({"feature/346-x": [child]}),
+                              min_pr=8, log=lambda m: None,
+                              fetch_events=lambda number: events[number])
+    assert prs[1]["labels"] == []
+
+
+def test_main_syncs_sub_pr_with_labels_from_its_merge_time(monkeypatch):
+    run_update = Recorder()
+    child = gh_pr(21, title="fix(#361): y", base="feature/346-x", branch="fix/361-y",
+                  labels=(), merged_at="2026-11-09T11:00:00Z")
+    events = [label_event("labeled", "mark-done-on-merge", "2026-11-09T10:00:00Z"),
+              label_event("unlabeled", "mark-done-on-merge", "2026-11-09T13:00:00Z")]
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.delenv("TAIGA_SYNC_MIN_UPSTREAM_PR", raising=False)
+    rc = sync.main(["--before", ZERO_SHA, "--after", AFTER], run_git=FakeGit(),
+                   fetch=lambda sha, token: [gh_pr(20, title="#346: x", branch="feature/346-x")],
+                   fetch_children=lambda b, t: [child] if b == "feature/346-x" else [],
+                   run_update=run_update, fetch_events=lambda n, t: events)
+    assert rc == 0
+    assert run_update.calls[1][1]["PR_LABELS"] == "mark-done-on-merge"
+
+
+def test_fetch_label_events_requests_the_pr_issue_events(monkeypatch):
+    urls = []
+
+    def fake_get(url, token):
+        urls.append(url)
+        return []
+
+    monkeypatch.setattr(sync, "_get_json", fake_get)
+    assert sync.fetch_label_events(21, "tok") == []
+    assert urls == ["https://api.github.com/repos/MrsBohemian/Cholobots/issues/21/events"
+                    "?per_page=100&page=1"]
 
 
 # --- push range ---------------------------------------------------------------
@@ -414,7 +477,8 @@ def test_update_failure_continues_then_exits_nonzero(monkeypatch, capsys):
 
     rc = sync.main(["--before", BEFORE, "--after", AFTER],
                    run_git=git, fetch=lambda sha, token: fetch(sha),
-                   fetch_children=lambda b, t: [], run_update=run_update)
+                   fetch_children=lambda b, t: [], run_update=run_update,
+                   fetch_events=lambda n, t: [])
 
     assert rc == 1
     assert [argv[-3] for argv, _ in run_update.calls] == ["184", "12", "13"]
