@@ -137,8 +137,8 @@ Sprint items **absent from the diagram** are ordered LAST and flagged "no diagra
   epic link; issues never have one), use that epic's ref and the ordinary
   `epic/<epic-ref>-integration-<ref>` convention from `batch-loop.md`'s **Base selection** section.
   Otherwise, when every dependency is satisfied, two or more are unmerged (read live with
-  `env -u GH_TOKEN gh pr view <n> --repo MrsBohemian/Cholobots --json mergedAt`, as `batch-loop.md`
-  says) and the item carries no epic, spawn no worker and do not record it `escalated`: leave the
+  `env -u GH_TOKEN gh pr view <n> --repo MrsBohemian/Cholobots --json mergedAt,baseRefName`, as
+  `batch-loop.md` says) and the item carries no epic, spawn no worker and do not record it `escalated`: leave the
   row `pending` with `blockedOn` set to "waiting on Jon: multi-parent sprint item has no
   integration-branch convention; unmerged upstreams #<a>, #<b>; merge all but one, or move #<ref>
   to a later sprint". It counts as blocked under `batch-loop.md`'s **Idle exit**. See **Known

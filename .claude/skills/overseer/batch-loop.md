@@ -78,8 +78,10 @@ classify every `pending` item:
     `escalation-needed`, sits at Blocked assigned to Jon, has an open gate question awaiting his
     answer, or every open task on it has a `## Gate` section naming Jon, a credential, an admin
     setting, or spend, or its mode file classifies it so (`sprint-mode.md` **S4**: a multi-parent
-    item with no integration-branch convention), or the **Prerequisite PR lookup** holds it (an
-    upstream with several open PRs, or a lookup whose `gh` call failed);
+    item with no integration-branch convention), or the **Prerequisite PR lookup** or **Base
+    selection** holds it (an upstream with several open PRs, a draft PR, a PR closed without
+    merging, a PR merged into a branch other than `main`, a no-PR parent beside two or more unmerged
+    parents, or a lookup that failed or was truncated);
   - `waiting on real use: <what>` — every open task's `## Gate` names real-world usage, a live
     event, or post-merge evidence that only time produces.
 
@@ -126,21 +128,35 @@ dependent can stack on it. Each mode file runs this lookup at enumeration for **
 fields from its own worker and is not looked up.
 
 1. Find the candidates: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --state all
-   --search "<ref> in:title" --json number,title,state,headRefName,mergedAt`.
+   --limit 100 --search "<ref> in:title" --json
+   number,title,state,headRefName,baseRefName,isDraft,mergedAt`. `gh` stops at `--limit` without
+   saying so, and the search matches any title that contains the number, so **count the unfiltered
+   result**: 100 results means the listing may be missing the claiming PR, and that is a failed
+   lookup (below), never an answer. (`scripts/merge_train.py` fails closed on its listings the same
+   way.)
 2. Keep only titles that claim the ref, using the filter in [`routing.md`](routing.md) Step 1
-   (story: `#<ref>:` prefix; bug: `fix(#<ref>):` prefix or trailing `(bug #<ref>)`). The search alone
-   matches any title that contains the number.
-3. Record by outcome:
-   - exactly one kept PR in state `OPEN` (draft or not): record its `number` as `prNumber` and its
+   (story: `#<ref>:` prefix; bug: `fix(#<ref>):` prefix or trailing `(bug #<ref>)`).
+3. Record by outcome, first match wins. Every hold below records nothing for the row and sets the
+   dependent's `blockedOn`:
+   - one kept `OPEN` PR that is not a draft: record its `number` as `prNumber` and its
      `headRefName` as `featureBranch`;
-   - two or more kept `OPEN` PRs: record nothing, and block a dependent with `waiting on Jon: #<ref>
-     has several open PRs (#a, #b); close the stale one`;
-   - no `OPEN` PR and one or more `MERGED`: record the most recently merged one's `prNumber` and
-     `headRefName`; **Base selection**'s live `mergedAt` read then counts it as merged;
-   - none kept, or only `CLOSED` unmerged ones: a **no-PR upstream**. Leave both fields `null`.
+   - one kept `OPEN` PR that is a draft (`isDraft`): the upstream's work is unfinished, whatever its
+     Taiga status says. Hold: `waiting on Jon: #<ref>'s PR #<n> is still a draft`;
+   - two or more kept `OPEN` PRs: hold `waiting on Jon: #<ref> has several open PRs (#a, #b); close
+     the stale one`;
+   - no `OPEN` PR and one or more `MERGED`: take the most recently merged one. When its
+     `baseRefName` is `main`, record its `prNumber` and `headRefName`; **Base selection**'s live
+     read then counts it as merged. When it merged into any other branch (a `fix-story-bug`
+     sub-PR into a feature branch, for example), its changes may not be on `main` yet. Hold:
+     `waiting on Jon: #<ref>'s PR #<n> merged into <base>, not main`;
+   - no `OPEN` or `MERGED` PR but one or more `CLOSED` unmerged ones: the work was abandoned or
+     replaced, which is not the same as never having a PR. Hold: `waiting on Jon: #<ref>'s PR #<n>
+     was closed without merging`;
+   - no kept PR at all: a **no-PR upstream**. Leave both fields `null`.
 
-A non-zero `gh` exit is not "no PR": record nothing for that row, hold its dependents `blocked` with
-`waiting on Jon: PR lookup for #<ref> failed: <first stderr line>`, and retry on the next resume.
+A non-zero `gh` exit, unparseable output or a truncated listing is not "no PR": record nothing for
+that row, hold its dependents `blocked` with `waiting on Jon: PR lookup for #<ref> failed:
+<first stderr line, or "listing reached the 100-PR limit">`, and retry on the next resume.
 The Taiga `PR:` comment is not a source, because the conductor's tools cannot read comments
 (`get_story` and `get_issue` return none, and `scripts/taiga-comment.sh` only posts).
 
@@ -191,15 +207,26 @@ so a stacked PR's base is always a branch in the same repo:
   lands, then closes the integration PR once all its parents have merged.
 
 Whether a satisfied upstream's PR has merged is read live: `env -u GH_TOKEN gh pr view <n> --repo
-MrsBohemian/Cholobots --json mergedAt` — a non-null `mergedAt` counts as merged for base-selection
-purposes even though the dependency was already satisfied by Taiga status.
+MrsBohemian/Cholobots --json mergedAt,baseRefName` — a non-null `mergedAt` with `baseRefName` of
+`main` counts as merged for base-selection purposes even though the dependency was already
+satisfied by Taiga status. A PR merged into any other branch does not: hold the dependent `waiting
+on Jon: #<ref>'s PR #<n> merged into <base>, not main`.
 
 A satisfied upstream whose row still has `prNumber: null` after the **Prerequisite PR lookup** is a
-no-PR upstream (for example a decision story moved to Ready for review by hand, `epic-mode.md`
-**Known limitations**). It counts as **merged** for base selection, so it never forces a stack or an
-integration branch, and the mode's report names it ("#<ref>: no PR found, treated as merged;
+no-PR upstream: the lookup found no PR that claims the ref, for example a decision story moved to
+Ready for review by hand (`epic-mode.md` **Known limitations**). A ref whose only PR was closed
+unmerged is not one; the lookup held it. A no-PR upstream counts as **merged** for base selection,
+so it never forces a stack or an integration branch, and the mode's report names it ("#<ref>: no PR found, treated as merged;
 dependents based on `main`"). An upstream **outside** the batch that is satisfied by live status has
-no row: run the same lookup for it at selection time and use the result without recording it.
+no row: run the same lookup for it at selection time and use the result without recording it; a hold
+or failure from it holds the dependent the same way.
+
+**No-PR parent beside two or more unmerged parents.** `merge_train.py`'s `story_pr_landed()` only
+accepts a parent with a `MERGED` PR, so it can never verify a no-PR parent, and the integration PR
+it would sequence behind the code parents stays unmerged. Do not create the integration branch for
+such an item. Hold it: `waiting on Jon: #<ref> has a no-PR parent #<n> and unmerged parents #<a>,
+#<b>; merge all but one parent, or give #<n> a PR`. With one unmerged parent the item stacks on it
+as usual and the no-PR parent does not matter.
 
 **Stacked PRs.** A story's PR targets the base it was cut from — `implement-story` itself
 creates the PR against that base, never `main` unconditionally. `/merge-train epic:<epic-ref>`
@@ -253,8 +280,12 @@ ownership**). Always write `"project": 39` into every batch state file you creat
 
 On resume, **reconcile first**: re-enumerate the batch's items, re-fetch live statuses, and
 re-parse the dependency source, **and re-run the Prerequisite PR lookup for every `external-complete`
-row** (a PR may have been opened, merged or closed while the run was paused). Live Taiga beats the
-state file, subject to the `baseBranch`/`featureBranch` recoverability note above.
+row** (a PR may have been opened, merged or closed while the run was paused). Also re-run it, before
+classification, for every **out-of-batch** upstream named by a pending row's lookup hold: such an
+upstream has no row, so the `external-complete` pass never reaches it, and its dependent's hold would
+otherwise be sticky. Clear a dependent's lookup hold only when every lookup it depends on now
+succeeds without a hold outcome. Live Taiga beats the state file, subject to the
+`baseBranch`/`featureBranch` recoverability note above.
 
 ## Spawn-prompt sentinel
 
