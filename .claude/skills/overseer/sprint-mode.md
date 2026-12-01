@@ -150,9 +150,11 @@ Sprint items **absent from the diagram** are ordered LAST and flagged "no diagra
   pass a recorded base whose branch may be gone. `fix-single-bug` escalates on a base mismatch
   rather than guess.
 - **Resolve a skipped prerequisite's PR metadata before base selection.** An upstream recorded
-  `external-complete` in S2.6 (a story already at `Ready for review`) has no `prNumber` or
-  `featureBranch` yet. Before choosing a bug's base, look them up with `epic-mode.md` E1 step 3's
-  lookup (the `PR:` comment on the story, else `gh pr list --search "<ref> in:title"`, then
+  `external-complete` in S2.6 (a story at `Done`, `Ready for review` or `Ready for test`, or an
+  issue with a closed status) has no `prNumber` or `featureBranch` yet. Before choosing a bug's
+  base, look them up for **every** such story and issue prerequisite, not only `Ready for review`,
+  with `epic-mode.md` E1 step 3's lookup (the `PR:` comment on the story or issue, else
+  `gh pr list --search "<ref> in:title"`, then
   `gh pr view <n> --json headRefName,baseRefName,mergedAt`); an unmerged result supplies the
   `featureBranch`, and no PR found means no usable branch, so treat that bug as having an
   unsatisfiable base and escalate it rather than spawn it on `main`.
