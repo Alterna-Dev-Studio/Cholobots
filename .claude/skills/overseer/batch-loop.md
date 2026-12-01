@@ -44,9 +44,10 @@ item **absent from the parsed dependency map** has no dependencies to satisfy an
 ready — exclude it from the ready-set anyway while any item **present in the map** is still
 `pending` and can still become agent-actionable in this run, so a no-diagram item never jumps ahead
 of a mapped one. A mapped row held by a `waiting on Jon` or `waiting on real use` `blockedOn` (see
-**Idle exit**), or depending on one, cannot, so it does not hold the remainder back. Once every
-mapped item has left `pending` or is held that way, the no-diagram remainder becomes selectable,
-lowest ref first.
+**Idle exit**), or depending on one **directly or transitively** (follow the parsed dependency map
+through every `dependency:` chain until it reaches a held row), cannot, so it does not hold the
+remainder back. Once every mapped item has left `pending` or is held or downstream of a hold that
+way, the no-diagram remainder becomes selectable, lowest ref first.
 
 **Invariant**: after driving a selected item, its row **must** leave `pending` for `complete`,
 `escalated`, `skipped`, or `external-complete` — any other outcome is recorded `escalated` with a
@@ -144,21 +145,34 @@ fields from its own worker and is not looked up.
      Taiga status says. Hold: `waiting on Jon: #<ref>'s PR #<n> is still a draft`;
    - two or more kept `OPEN` PRs: hold `waiting on Jon: #<ref> has several open PRs (#a, #b); close
      the stale one`;
-   - no `OPEN` PR and one or more `MERGED`: take the most recently merged one. When its
-     `baseRefName` is `main`, record its `prNumber` and `headRefName`; **Base selection**'s live
-     read then counts it as merged. When it merged into any other branch (a `fix-story-bug`
-     sub-PR into a feature branch, for example), its changes may not be on `main` yet. Hold:
-     `waiting on Jon: #<ref>'s PR #<n> merged into <base>, not main`;
+   - no `OPEN` PR and one or more `MERGED`: take the most recently merged one. When it
+     **landed on `main`** (the rule below), record its `prNumber` and `headRefName`; **Base
+     selection**'s live read then counts it as merged. When it merged into another branch that has
+     not landed (a `fix-story-bug` sub-PR into a feature branch, for example), its changes are not
+     on `main` yet. Hold: `waiting on Jon: #<ref>'s PR #<n> merged into <base>, not main`;
    - no `OPEN` or `MERGED` PR but one or more `CLOSED` unmerged ones: the work was abandoned or
      replaced, which is not the same as never having a PR. Hold: `waiting on Jon: #<ref>'s PR #<n>
      was closed without merging`;
    - no kept PR at all: a **no-PR upstream**. Leave both fields `null`.
+
+**Landed on `main`.** A `MERGED` PR landed when its `baseRefName` is `main`. When it is another
+branch `<base>`, that branch is still a stack member until its own PR merges: GitHub keeps the
+sub-PR's historical `baseRefName` after the parent lands, so a sub-PR merged into a feature branch
+that later merged into `main` has landed too. Check with `env -u GH_TOKEN gh pr list --repo
+MrsBohemian/Cholobots --state all --limit 100 --head <base> --json number,state,baseRefName,mergedAt`:
+a `MERGED` PR on `<base>` with `baseRefName` `main` means landed, a `MERGED` one into yet another
+branch repeats the check on that branch (at most five hops), and anything else (no PR, still open,
+closed unmerged, a failed or 100-result listing, more than five hops) means not landed. A failed
+listing is a failed lookup (below), not "not landed".
 
 A non-zero `gh` exit, unparseable output or a truncated listing is not "no PR": record nothing for
 that row, hold its dependents `blocked` with `waiting on Jon: PR lookup for #<ref> failed:
 <first stderr line, or "listing reached the 100-PR limit">`, and retry on the next resume.
 The Taiga `PR:` comment is not a source, because the conductor's tools cannot read comments
 (`get_story` and `get_issue` return none, and `scripts/taiga-comment.sh` only posts).
+
+Holds accumulate: when a dependent has several holds or failures, its `blockedOn` names every one
+(joined with `; `), and a later hold never replaces an earlier one.
 
 A failed lookup leaves the row at `prNumber: null`, the same value as a no-PR upstream, so the hold
 is what tells them apart: the dependent's `blockedOn` stays until a resume re-runs the lookup and it
@@ -206,11 +220,20 @@ so a stacked PR's base is always a branch in the same repo:
   integration branch — so the train retargets and `--merge`s it once the integration branch
   lands, then closes the integration PR once all its parents have merged.
 
-Whether a satisfied upstream's PR has merged is read live: `env -u GH_TOKEN gh pr view <n> --repo
-MrsBohemian/Cholobots --json mergedAt,baseRefName` — a non-null `mergedAt` with `baseRefName` of
-`main` counts as merged for base-selection purposes even though the dependency was already
-satisfied by Taiga status. A PR merged into any other branch does not: hold the dependent `waiting
-on Jon: #<ref>'s PR #<n> merged into <base>, not main`.
+**Revalidate at selection.** A recorded `prNumber` is a snapshot from enumeration or the last
+resume, and a long run can outlive it: the PR may be converted back to a draft, closed, or replaced
+by another. Immediately before choosing a dependent's base, re-run the full **Prerequisite PR
+lookup** for every `external-complete` upstream of that dependent, and use and record the fresh
+result (a hold from it holds the dependent, replacing a recorded `prNumber` the lookup no longer
+supports). An upstream this run completed (`complete`) is not looked up; read its PR live instead:
+`env -u GH_TOKEN gh pr view <n> --repo MrsBohemian/Cholobots --json state,isDraft,mergedAt,baseRefName`
+and hold the dependent when it is `CLOSED` unmerged or a draft, with the lookup's hold wording.
+
+Whether a satisfied upstream's PR has merged is then read from that result: a non-null `mergedAt`
+whose PR **landed on `main`** (the rule in the lookup, which follows a non-`main` base to its own
+merged PR) counts as merged for base-selection purposes even though the dependency was already
+satisfied by Taiga status. A PR merged into a branch that has not landed does not: hold the
+dependent `waiting on Jon: #<ref>'s PR #<n> merged into <base>, not main`.
 
 A satisfied upstream whose row still has `prNumber: null` after the **Prerequisite PR lookup** is a
 no-PR upstream: the lookup found no PR that claims the ref, for example a decision story moved to
@@ -281,9 +304,12 @@ ownership**). Always write `"project": 39` into every batch state file you creat
 On resume, **reconcile first**: re-enumerate the batch's items, re-fetch live statuses, and
 re-parse the dependency source, **and re-run the Prerequisite PR lookup for every `external-complete`
 row** (a PR may have been opened, merged or closed while the run was paused). Also re-run it, before
-classification, for every **out-of-batch** upstream named by a pending row's lookup hold: such an
-upstream has no row, so the `external-complete` pass never reaches it, and its dependent's hold would
-otherwise be sticky. Clear a dependent's lookup hold only when every lookup it depends on now
+classification, for **every** out-of-batch upstream of every `pending` row, taken from the parsed
+dependency map, never from the surviving `blockedOn` text (a row may have had several out-of-batch
+holds and the string records only what it recorded): such an upstream has no row, so the
+`external-complete` pass never reaches it, and the dependent's hold would otherwise be sticky or, once
+one hold cleared, a forgotten prerequisite could read as a no-PR parent and run on `main`. Rebuild
+the row's `blockedOn` from the fresh results, and clear it only when every one of those lookups now
 succeeds without a hold outcome. Live Taiga beats the state file, subject to the
 `baseBranch`/`featureBranch` recoverability note above.
 
