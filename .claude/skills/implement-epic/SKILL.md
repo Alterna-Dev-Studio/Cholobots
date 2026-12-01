@@ -463,7 +463,7 @@ uses it automatically. Never use another checkout's stack.
 Branch <branch> is ALREADY created and checked out there, cut from upstream/<base branch>.
 In /fully-implement-story this is the "branch exists" case, but SKIP any `git pull`: the
 branch has no upstream tracking yet, so a pull fails with "no tracking information".
-Push it with `git push -u upstream <branch>`. Do not create a second branch.
+`/fully-implement-story` pushes it and opens its draft PR in Step 1c. Do not create a second branch.
 
 Follow the /fully-implement-story skill with arguments '<ref> <base branch>'. It owns the
 entire per-story workflow: the task loop, the commits, the local checks, the push, the PR
@@ -484,12 +484,18 @@ that file. "Valid `prNumber`" means a positive integer:
 
 | `phase` | valid `prNumber`? | status / outcome | event |
 |---|---|---|---|
-| `complete` | yes | `complete` / `complete` | `COMPLETED:<ref>:complete:<pr>` |
+| `complete` | yes, PR is ready | `complete` / `complete` | `COMPLETED:<ref>:complete:<pr>` |
+| `complete` | yes, PR is still a draft | `escalated`, reason `PR #<n> is still a draft` | `COMPLETED:<ref>:escalated:<pr>` |
 | `complete` | no | `error` / `no_pr_created` | `FAILED:<ref>:no_pr_created` |
 | `escalated` | -- | `escalated` / `escalated` | `COMPLETED:<ref>:escalated:<pr>` |
-| a handoff phase (`monitoring`) | yes | `complete` / `handed_off` (a **success**) | `COMPLETED:<ref>:handed_off:<pr>` |
+| a handoff phase (`monitoring`) | yes, PR is ready | `complete` / `handed_off` (a **success**) | `COMPLETED:<ref>:handed_off:<pr>` |
+| a handoff phase (`monitoring`) | yes, PR is still a draft | `escalated`, reason `PR #<n> is still a draft` | `COMPLETED:<ref>:escalated:<pr>` |
 | anything else | yes | `escalated`, reason `non-terminal phase: <phase>` | `COMPLETED:<ref>:escalated:<pr>` |
 | anything else, or file missing/unreadable | no | `error` / `agent_incomplete` | `FAILED:<ref>:agent_incomplete` |
+
+Check a valid `prNumber` before trusting it: `gh pr view <n> --repo MrsBohemian/Cholobots --json isDraft -q .isDraft` printing `true` means the PR is still a draft, so the story is not reviewable and must not unblock dependents. A failed lookup keeps the row's `complete` or `handed_off` result.
+
+A story that ended `error`, or PR-less `escalated`, may own a draft PR (`draftPrNumber` in its state file); the re-queued run resumes that draft and never opens a second one.
 
 A `complete` phase with no valid PR means the agent exited claiming success without ever opening a
 reviewable PR — treat it as an error rather than letting it unblock dependents unreviewed.
