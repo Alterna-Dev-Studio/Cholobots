@@ -1,10 +1,10 @@
 # Codex Review Protocol
 
-Run this immediately after `env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots ...` succeeds, before any Taiga status update or final report.
+Run this immediately after the PR is marked ready (`env -u GH_TOKEN gh pr ready <n> --repo MrsBohemian/Cholobots`, see [`early-draft-pr.md`](early-draft-pr.md) section 3) or, on the non-draft fallback, after `env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots ...` succeeds, before any Taiga status update or final report. Never review a draft PR.
 
 ## Step 1: Get the PR number
 
-`gh pr create` prints the PR URL as its last output line; take the trailing number. Alternatively, on the just-pushed branch:
+The PR number is the one recorded when the draft was opened (`draftPrNumber`); `gh pr create` prints the PR URL as its last output line when the PR was created non-draft, so take the trailing number. Alternatively, on the just-pushed branch:
 
 ```bash
 env -u GH_TOKEN gh pr view <branch> --repo MrsBohemian/Cholobots --json number -q .number
@@ -37,7 +37,7 @@ On `REVIEW_PENDING`, re-run the exact same command (`scripts/codex-review-pr.sh 
 
 ## Step 4: Handle failure (non-fatal)
 
-A non-zero exit means nothing was posted. Report the exit code and the stderr message and continue with the rest of the skill: never abort PR creation, never delete the PR, never retry.
+A non-zero exit means nothing was posted. Report the exit code and the stderr message and continue with the rest of the skill: never abort the PR, never delete the PR, never retry.
 
 ## Note
 
