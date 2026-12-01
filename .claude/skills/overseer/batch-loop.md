@@ -75,7 +75,8 @@ classify every `pending` item:
     `escalation-needed`, sits at Blocked assigned to Jon, has an open gate question awaiting his
     answer, or every open task on it has a `## Gate` section naming Jon, a credential, an admin
     setting, or spend, or its mode file classifies it so (`sprint-mode.md` **S4**: a multi-parent
-    item with no integration-branch convention);
+    item with no integration-branch convention), or the **Prerequisite PR lookup** holds it (an
+    upstream with several open PRs, or a lookup whose `gh` call failed);
   - `waiting on real use: <what>` — every open task's `## Gate` names real-world usage, a live
     event, or post-merge evidence that only time produces.
 
@@ -112,11 +113,40 @@ story to the epic (or put a filed item in the milestone), the re-enumeration lea
 its `filedItems` entry carries `"adopted": true`, which you set only when Jon adopts it in the
 overseer's own session. An adopted item joins the array as `pending` and is ordered like any other.
 
+## Prerequisite PR lookup
+
+An item row that never ran in this batch (`external-complete`, recorded at enumeration by the mode
+file: `epic-mode.md` E1 step 3, `sprint-mode.md` S2.6) needs its `prNumber` and `featureBranch` so a
+dependent can stack on it. Each mode file runs this lookup at enumeration for **every**
+`external-complete` row (story or issue, whatever status satisfied it) and again on every resume
+(**Resume and the ownership guard**). A row this run completed itself (`complete`) already has both
+fields from its own worker and is not looked up.
+
+1. Find the candidates: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --state all
+   --search "<ref> in:title" --json number,title,state,headRefName,mergedAt`.
+2. Keep only titles that claim the ref, using the filter in [`routing.md`](routing.md) Step 1
+   (story: `#<ref>:` prefix; bug: `fix(#<ref>):` prefix or trailing `(bug #<ref>)`). The search alone
+   matches any title that contains the number.
+3. Record by outcome:
+   - exactly one kept PR in state `OPEN` (draft or not): record its `number` as `prNumber` and its
+     `headRefName` as `featureBranch`;
+   - two or more kept `OPEN` PRs: record nothing, and block a dependent with `waiting on Jon: #<ref>
+     has several open PRs (#a, #b); close the stale one`;
+   - no `OPEN` PR and one or more `MERGED`: record the most recently merged one's `prNumber` and
+     `headRefName`; **Base selection**'s live `mergedAt` read then counts it as merged;
+   - none kept, or only `CLOSED` unmerged ones: a **no-PR upstream**. Leave both fields `null`.
+
+A non-zero `gh` exit is not "no PR": record nothing for that row, hold its dependents `blocked` with
+`waiting on Jon: PR lookup for #<ref> failed: <first stderr line>`, and retry on the next resume.
+The Taiga `PR:` comment is not a source, because the conductor's tools cannot read comments
+(`get_story` and `get_issue` return none, and `scripts/taiga-comment.sh` only posts).
+
 ## Base selection
 
 Scoped to epic mode: an epic story's dependency-satisfaction definition (E3) and its
 `epic/<epic-ref>-integration-<ref>` branch naming below are epic mode's. Sprint mode has its own
-dependency-satisfaction definition and base-selection cases (`sprint-mode.md` **S4**), which reuses
+dependency-satisfaction definition and base-selection cases (`sprint-mode.md` **S4**), which takes
+its upstream PR and branch from the **Prerequisite PR lookup** above, reuses
 the two-or-more-upstream branch-naming case only when a sprint item carries an epic ref, holds a
 multi-parent item that lacks one as blocked (`waiting on Jon`, `sprint-mode.md` **S4**), and otherwise follows this section unchanged — including the
 single-upstream stacking case below, which covers a sprint bug as well as a sprint story.
@@ -155,6 +185,13 @@ so a stacked PR's base is always a branch in the same repo:
 Whether a satisfied upstream's PR has merged is read live: `env -u GH_TOKEN gh pr view <n> --repo
 MrsBohemian/Cholobots --json mergedAt` — a non-null `mergedAt` counts as merged for base-selection
 purposes even though the dependency was already satisfied by Taiga status.
+
+A satisfied upstream whose row still has `prNumber: null` after the **Prerequisite PR lookup** is a
+no-PR upstream (for example a decision story moved to Ready for review by hand, `epic-mode.md`
+**Known limitations**). It counts as **merged** for base selection, so it never forces a stack or an
+integration branch, and the mode's report names it ("#<ref>: no PR found, treated as merged;
+dependents based on `main`"). An upstream **outside** the batch that is satisfied by live status has
+no row: run the same lookup for it at selection time and use the result without recording it.
 
 **Stacked PRs.** A story's PR targets the base it was cut from — `implement-story` itself
 creates the PR against that base, never `main` unconditionally. `/merge-train epic:<epic-ref>`
@@ -207,8 +244,9 @@ freely across Taiga projects. Never resume it, never overwrite it ([`state.md`](
 ownership**). Always write `"project": 39` into every batch state file you create.
 
 On resume, **reconcile first**: re-enumerate the batch's items, re-fetch live statuses, and
-re-parse the dependency source. Live Taiga beats the state file, subject to the
-`baseBranch`/`featureBranch` recoverability note above.
+re-parse the dependency source, **and re-run the Prerequisite PR lookup for every `external-complete`
+row** (a PR may have been opened, merged or closed while the run was paused). Live Taiga beats the
+state file, subject to the `baseBranch`/`featureBranch` recoverability note above.
 
 ## Spawn-prompt sentinel
 
