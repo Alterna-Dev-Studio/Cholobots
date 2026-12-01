@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-# ABOUTME: Run the post-merge Taiga sync for a push to the fork's main: each pushed commit -> its merged upstream PR.
-# ABOUTME: Applies the PR-number floor and de-duplication, then drives taiga_closing_refs and taiga-update-on-merge.sh.
+# ABOUTME: Run the post-merge Taiga sync for a push to the fork's main: each pushed commit -> its merged upstream PR,
+# ABOUTME: plus the sub-PRs merged into that PR's branch; applies floor and de-duplication, drives taiga-update-on-merge.sh.
 import argparse
 import json
 import os
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import datetime
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
@@ -23,6 +25,7 @@ MIN_PR_ENV = "TAIGA_SYNC_MIN_UPSTREAM_PR"
 DEFAULT_MIN_PR = 8
 ZERO_SHA = "0" * 40
 GITHUB_API = "https://api.github.com"
+PAGE_SIZE = 100
 
 
 class GitHubError(Exception):
@@ -60,9 +63,7 @@ def commits_in_push(before, after, run_git, log=print):
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
-def fetch_pulls(sha, token, repo=UPSTREAM_REPO):
-    """The PRs GitHub associates with a commit (both a merge commit and a PR's own commits resolve)."""
-    url = f"{GITHUB_API}/repos/{repo}/commits/{sha}/pulls"
+def _get_json(url, token):
     request = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
@@ -76,6 +77,39 @@ def fetch_pulls(sha, token, repo=UPSTREAM_REPO):
         raise GitHubError(f"GET {url} failed: HTTP {exc.code}") from None
     except urllib.error.URLError as exc:
         raise GitHubError(f"GET {url} failed: {exc.reason}") from None
+
+
+def fetch_pulls(sha, token, repo=UPSTREAM_REPO):
+    """The PRs GitHub associates with a commit (both a merge commit and a PR's own commits resolve)."""
+    return _get_json(f"{GITHUB_API}/repos/{repo}/commits/{sha}/pulls", token)
+
+
+def fetch_merged_children(branch, token, repo=UPSTREAM_REPO):
+    """Every closed PR whose base is `branch`, across all pages; callers check `merged_at`."""
+    base = urllib.parse.quote(branch, safe="")
+    pulls = []
+    page = 1
+    while True:
+        url = (f"{GITHUB_API}/repos/{repo}/pulls"
+               f"?state=closed&base={base}&per_page={PAGE_SIZE}&page={page}")
+        batch = _get_json(url, token)
+        pulls.extend(batch)
+        if len(batch) < PAGE_SIZE:
+            return pulls
+        page += 1
+
+
+def _selected(pr):
+    """The fields sync_pr and the sub-PR walk need, in one shape for parents and sub-PRs."""
+    return {
+        "number": pr["number"],
+        "title": pr.get("title") or "",
+        "body": pr.get("body") or "",
+        "branch": (pr.get("head") or {}).get("ref") or "",
+        "labels": [label["name"] for label in pr.get("labels") or []],
+        "url": pr["html_url"],
+        "merged_at": pr["merged_at"],
+    }
 
 
 def upstream_prs_for_commits(shas, fetch, min_pr, base="main", log=print):
@@ -95,20 +129,61 @@ def upstream_prs_for_commits(shas, fetch, min_pr, base="main", log=print):
             if not pr.get("merged_at"):
                 log(f"PR #{number} is not merged, skipped")
             elif pr["base"]["ref"] != base:
-                # A stacked sub-PR reaches main through its parent PR, which claims the work.
-                log(f"PR #{number} targets {pr['base']['ref']}, not {base}, skipped")
+                # A stacked sub-PR is synced by with_merged_sub_prs when its parent reaches base.
+                log(f"PR #{number} targets {pr['base']['ref']}, not {base}; "
+                    f"synced through its parent once that reaches {base}")
             elif number < min_pr:
                 log(f"PR #{number} is below {MIN_PR_ENV}={min_pr}, skipped")
             else:
-                selected.append({
-                    "number": number,
-                    "title": pr.get("title") or "",
-                    "body": pr.get("body") or "",
-                    "branch": (pr.get("head") or {}).get("ref") or "",
-                    "labels": [label["name"] for label in pr.get("labels") or []],
-                    "url": pr["html_url"],
-                })
+                selected.append(_selected(pr))
     return selected
+
+
+def _merged_time(value):
+    # GitHub writes UTC with a trailing Z; the self-hosted runner's python3 may predate 3.11's support for it.
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def with_merged_sub_prs(prs, fetch_children, min_pr, log=print):
+    """The given PRs, each followed depth-first by the PRs merged into its branch before it merged.
+
+    A sub-PR (a stacked bug or story PR merged into another PR's branch) is synced
+    with its own claims and labels when its parent reaches main, directly or through
+    further parents. The match is by branch name, not commit ancestry, because
+    /merge-train rebases and squash-merges parents, which drops a sub-PR's commits
+    from main. Accepted residual risk: if a branch name is reused after its PR closed
+    unmerged, a sub-PR merged into the old branch is synced with the new parent.
+    """
+    seen = {pr["number"] for pr in prs}
+    result = []
+
+    def walk(parent):
+        if not parent["branch"]:
+            return
+        parent_merged = _merged_time(parent["merged_at"])
+        for child in fetch_children(parent["branch"]):
+            number = child["number"]
+            if number in seen:
+                continue
+            seen.add(number)
+            where = f"sub-PR of #{parent['number']}"
+            if not child.get("merged_at"):
+                log(f"PR #{number} ({where}) is not merged, skipped")
+            elif _merged_time(child["merged_at"]) > parent_merged:
+                log(f"PR #{number} ({where}) merged after #{parent['number']}, skipped")
+            elif number < min_pr:
+                log(f"PR #{number} ({where}) is below {MIN_PR_ENV}={min_pr}, skipped")
+            else:
+                log(f"PR #{number} merged into {parent['branch']}, "
+                    f"reaches main through #{parent['number']}")
+                sub = _selected(child)
+                result.append(sub)
+                walk(sub)
+
+    for pr in prs:
+        result.append(pr)
+        walk(pr)
+    return result
 
 
 def default_run_update(argv, env_extra):
@@ -146,7 +221,8 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
-def main(argv=None, run_git=default_run_git, fetch=fetch_pulls, run_update=default_run_update):
+def main(argv=None, run_git=default_run_git, fetch=fetch_pulls,
+         fetch_children=fetch_merged_children, run_update=default_run_update):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     token = os.environ.get("GITHUB_TOKEN", "")
     if not token:
@@ -165,6 +241,7 @@ def main(argv=None, run_git=default_run_git, fetch=fetch_pulls, run_update=defau
         shas = commits_in_push(args.before or ZERO_SHA, args.after, run_git)
         print(f"{len(shas)} commit(s) in push; {MIN_PR_ENV}={min_pr}")
         prs = upstream_prs_for_commits(shas, lambda sha: fetch(sha, token), min_pr)
+        prs = with_merged_sub_prs(prs, lambda branch: fetch_children(branch, token), min_pr)
     except (GitHubError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
