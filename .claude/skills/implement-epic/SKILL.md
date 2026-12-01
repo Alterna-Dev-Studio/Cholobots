@@ -527,6 +527,9 @@ base. Branch names are never derived from a ref.
    `PUSH_ACCESS_FAIL:<reason>` line; no further story was launched, running ones were collected,
    and the state file stays `running`, so re-invoking with a working token resumes. The check runs
    only before a launch (a resume with nothing to launch needs no token); `--dry-run` skips it.
+   A story whose state file says `complete` (or a handoff phase) but whose PR is still a draft is
+   escalated by the orchestrator (`COMPLETED:<ref>:escalated:<pr>`, reason `PR #<n> is still a
+   draft`), so its dependents are skipped, as in worktree mode (Step 4d).
 3. Start monitoring with `/loop` and note the **job ID** it returns:
    ```
    /loop 5m Check orchestrator status: tail -5 /tmp/epic-<epic-ref>/orchestrator.log; wc -c /tmp/epic-<epic-ref>/story-*.log 2>/dev/null; if ps -p <PID> > /dev/null 2>&1; then echo "orchestrator alive"; elif grep -m1 '^PUSH_ACCESS_FAIL:' /tmp/epic-<epic-ref>/orchestrator.log; then echo "CREDENTIAL ERROR: proceed to Step 5"; else PHASE=$(python3 -c "import json; print(json.load(open('/tmp/implement-epic-<epic-ref>.json')).get('phase','unknown'))" 2>/dev/null); echo "orchestrator DEAD, phase: $PHASE"; [ "$PHASE" != "running" ] && echo "TERMINAL: proceed to Step 5"; fi

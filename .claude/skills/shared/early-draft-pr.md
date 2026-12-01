@@ -20,7 +20,7 @@ Inputs: `<ref>`, the branch prefix (`fix` or `feature`), `<base>`, the final PR 
 3. `env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --draft --base <base> --head <b> --title "<final title>" --body-file <placeholder>`. Always pass `--head` (a `launch.sh` clone may record no tracking ref). The placeholder body is the item link line the final body starts with (`Fixes bug [#<ref>](...)` or `**[#<ref>](...)**`) followed by `Work in progress: opened as a draft when the branch was created. The full description is filled in when the work is verified.` Labels the caller already knows (a bug plan's `**Closes on merge:** eligible` giving `mark-done-on-merge`) are added here with `--label`.
 4. Record the PR number in the caller's state as `draftPrNumber`; leave `prNumber` null.
 
-**Failure.** A push or `gh pr create` failure here is fatal at once: escalate (section 4) with the command's stderr, before any fix or implementation work. This is the credential check bug #309 lacked.
+**Failure.** A push or `gh pr create` failure here is fatal at once: escalate (section 4) with the command's stderr, before any fix or implementation work. Flows with the push-access preflight added by bug #309 (`fix-and-remediate-bug` Step 1b, `fully-implement-story` Step 0c: the `gh api ... .permissions.push` check and `git push --dry-run`) run it first, before the worktree and its Supabase stack exist; the draft push here is the real check that follows it, and the preflight stays.
 
 ## 2. Push after every commit
 

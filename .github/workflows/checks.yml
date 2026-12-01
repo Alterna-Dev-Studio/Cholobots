@@ -4,6 +4,8 @@
 # The workflow and its job are both named "checks": branch protection requires the
 # job name as a context, and scripts/monitor-pr-stability.sh matches those contexts
 # against workflow-run names. Rename one and you must rename the other.
+# Runs on draft PRs too (story #345): the pipeline opens drafts at branch creation; concurrency collapses
+# bursts of pushes, and a job-level draft skip would report the required context as skipped (passing).
 # No paths filter: a required context that never reports blocks the PR forever.
 # The default workspace (/home/runner/work/...) matters: tests/scripts/test-taiga-wiki.sh
 # fails when the checkout lives under /tmp.
