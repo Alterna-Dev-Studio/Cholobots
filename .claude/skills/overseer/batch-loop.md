@@ -126,11 +126,12 @@ file: `epic-mode.md` E1 step 3, `sprint-mode.md` S2.6) needs its `prNumber` and 
 dependent can stack on it. Each mode file runs this lookup at enumeration for **every**
 `external-complete` row (story or issue, whatever status satisfied it) and again on every resume
 (**Resume and the ownership guard**). A row this run completed itself (`complete`) already has both
-fields from its own worker and is not looked up.
+fields from its own worker and is not looked up, unless its recorded PR is no longer usable (see
+**Replaced PRs** below).
 
 1. Find the candidates: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --state all
    --limit 100 --search "<ref> in:title" --json
-   number,title,state,headRefName,baseRefName,isDraft,mergedAt`. `gh` stops at `--limit` without
+   number,title,state,headRefName,baseRefName,isDraft,mergedAt,isCrossRepository,headRepositoryOwner`. `gh` stops at `--limit` without
    saying so, and the search matches any title that contains the number, so **count the unfiltered
    result**: 100 results means the listing may be missing the claiming PR, and that is a failed
    lookup (below), never an answer. (`scripts/merge_train.py` fails closed on its listings the same
@@ -139,14 +140,19 @@ fields from its own worker and is not looked up.
    (story: `#<ref>:` prefix; bug: `fix(#<ref>):` prefix or trailing `(bug #<ref>)`).
 3. Record by outcome, first match wins. Every hold below records nothing for the row and sets the
    dependent's `blockedOn`:
-   - one kept `OPEN` PR that is not a draft: record its `number` as `prNumber` and its
-     `headRefName` as `featureBranch`;
+   - one kept `OPEN` PR from a fork (`isCrossRepository` true): its head branch is not on
+     `upstream`, and workers fetch `upstream/<featureBranch>`, so the name would fail or match an
+     unrelated branch. Hold: `waiting on Jon: #<ref>'s PR #<n> is from a fork (<headRepositoryOwner
+     login>); push its branch to upstream`. A fork PR is never recorded as `featureBranch`;
+   - one kept `OPEN` PR that is not a draft and not from a fork: record its `number` as `prNumber`
+     and its `headRefName` as `featureBranch`;
    - one kept `OPEN` PR that is a draft (`isDraft`): the upstream's work is unfinished, whatever its
      Taiga status says. Hold: `waiting on Jon: #<ref>'s PR #<n> is still a draft`;
    - two or more kept `OPEN` PRs: hold `waiting on Jon: #<ref> has several open PRs (#a, #b); close
      the stale one`;
    - no `OPEN` PR and one or more `MERGED`: take the most recently merged one. When it
-     **landed on `main`** (the rule below), record its `prNumber` and `headRefName`; **Base
+     **landed on `main`** (the rule below), record its `prNumber` and, unless it is from a fork,
+     its `headRefName`; **Base
      selection**'s live read then counts it as merged. When it merged into another branch that has
      not landed (a `fix-story-bug` sub-PR into a feature branch, for example), its changes are not
      on `main` yet. Hold: `waiting on Jon: #<ref>'s PR #<n> merged into <base>, not main`;
@@ -154,6 +160,14 @@ fields from its own worker and is not looked up.
      replaced, which is not the same as never having a PR. Hold: `waiting on Jon: #<ref>'s PR #<n>
      was closed without merging`;
    - no kept PR at all: a **no-PR upstream**. Leave both fields `null`.
+
+**Replaced PRs.** A `complete` row skips the lookup only while its recorded `prNumber` is still
+usable: `env -u GH_TOKEN gh pr view <n> --repo MrsBohemian/Cholobots --json
+state,isDraft,mergedAt,baseRefName,isCrossRepository` shows it `OPEN` (not a draft, not from a fork)
+or `MERGED`. When it is `CLOSED` unmerged, a draft or from a fork, the PR may have been closed and
+replaced, so run the full lookup above for that row, use the fresh result and record it over the
+stale `prNumber`/`featureBranch`. The lookup finds a replacement if there is one, and otherwise
+produces its own hold (closed without merging, draft, fork), which holds the dependent.
 
 **Landed on `main`.** A `MERGED` PR landed when its `baseRefName` is `main`. When it is another
 branch `<base>`, that branch is still a stack member until its own PR merges: GitHub keeps the
@@ -225,9 +239,11 @@ resume, and a long run can outlive it: the PR may be converted back to a draft, 
 by another. Immediately before choosing a dependent's base, re-run the full **Prerequisite PR
 lookup** for every `external-complete` upstream of that dependent, and use and record the fresh
 result (a hold from it holds the dependent, replacing a recorded `prNumber` the lookup no longer
-supports). An upstream this run completed (`complete`) is not looked up; read its PR live instead:
-`env -u GH_TOKEN gh pr view <n> --repo MrsBohemian/Cholobots --json state,isDraft,mergedAt,baseRefName`
-and hold the dependent when it is `CLOSED` unmerged or a draft, with the lookup's hold wording.
+supports). An upstream this run completed (`complete`) is not looked up in full; read its PR live
+instead: `env -u GH_TOKEN gh pr view <n> --repo MrsBohemian/Cholobots --json
+state,isDraft,mergedAt,baseRefName,isCrossRepository`. When it is `CLOSED` unmerged, a draft or from
+a fork, apply **Replaced PRs** (full lookup, record the result, hold with the lookup's wording when
+it produces a hold) rather than holding on the stale PR.
 
 Whether a satisfied upstream's PR has merged is then read from that result: a non-null `mergedAt`
 whose PR **landed on `main`** (the rule in the lookup, which follows a non-`main` base to its own
@@ -303,7 +319,8 @@ ownership**). Always write `"project": 39` into every batch state file you creat
 
 On resume, **reconcile first**: re-enumerate the batch's items, re-fetch live statuses, and
 re-parse the dependency source, **and re-run the Prerequisite PR lookup for every `external-complete`
-row** (a PR may have been opened, merged or closed while the run was paused). Also re-run it, before
+row** (a PR may have been opened, merged or closed while the run was paused), and for every
+`complete` row whose recorded PR is no longer usable (**Replaced PRs**). Also re-run it, before
 classification, for **every** out-of-batch upstream of every `pending` row, taken from the parsed
 dependency map, never from the surviving `blockedOn` text (a row may have had several out-of-batch
 holds and the string records only what it recorded): such an upstream has no row, so the
