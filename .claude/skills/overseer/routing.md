@@ -19,19 +19,20 @@ Parse `$ARGUMENTS`:
 
   For a story/bug hit that clears the design gate: read its status and tags. If a `~/.local/state/overseer/cholobots-<kind>-<ref>.json` already exists, carries `"project": 39`, and its phase is anything other than `complete` or `escalated`, offer to resume from its phase — this deliberately includes the terminal-but-resumable `awaiting-gate-a`, `awaiting-gate-b`, and `awaiting-qa-merge` parks (`state.md`'s **Terminal phases**) (a state file at `qa` resumes at Step 5, passing any recorded `qaBugRefs` as prior-pass refs; a state file at `awaiting-qa-merge` resumes at Step 5's merge re-check, live-verifying every `qaFixPRs` entry before proceeding — never re-driving Step 4 or re-offering QA on the strength of the phase alone; a state file at `awaiting-gate-a` resumes by re-presenting Gate A with the plan and `roadmapDeps` advisory already captured in the file — never re-spawning Step 2's planner; a state file at `awaiting-gate-b` resumes by re-presenting Gate B with the PR outcome already captured in the file — never re-driving Step 4); otherwise resume at the phase implied by status+tags.
 
-  Find PRs with `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --state <open|merged> --search "<ref> in:title" --json number,title,headRefName`, keeping only a title that claims the ref (`#<ref>:` prefix for a story; a trailing `(bug #<ref>)` for a bug, `fix-single-bug`'s PR title format).
+  Find PRs with `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --state <open|merged> --search "<ref> in:title" --json number,title,headRefName,isDraft`, keeping only a title that claims the ref (`#<ref>:` prefix for a story; for a bug the `fix(#<ref>):` prefix `fix-single-bug` uses, or a trailing `(bug #<ref>)`, both of which `taiga_closing_refs.py` accepts). A draft PR is work in progress, never remediable ([`../shared/early-draft-pr.md`](../shared/early-draft-pr.md)).
 
   - **Story:**
     - no `llm-analyzed` tag → `analyzing`
     - `Ready` + `llm-analyzed`, not yet In progress → **Gate A** (the plan was never approved, so re-present it)
-    - `In progress` → `implementing`
-    - `Ready for review` or `Ready for test` with an open PR → `remediating` (record its number as `prNumber`)
+    - `In progress` → `implementing` (an open draft is expected here)
+    - `Ready for review` or `Ready for test` with an open **non-draft** PR → `remediating` (record its number as `prNumber`)
+    - `Ready for review` or `Ready for test` with only an open **draft** PR → tell the human that `finalize-story-pr` did not finish and stop
     - `Ready for review` or `Ready for test` with a merged PR → **close on evidence** ([`run-discipline.md`](run-discipline.md)) once the plan's post-merge proof exists; otherwise tell the human what is missing and stop
-  - **Bug:** nothing on this path moves an issue to `Ready` (not an issue status) or `Ready for test` — `analyze-bug` only adds the tag, Gate A's approval moves it to `In progress`, and `fix-single-bug` sets `Ready for review` once its PR is open. A bug is therefore `In progress` while `fixing` and `Ready for review` while `remediating`; check the PR too, because a worker that died after `gh pr create` leaves an `In progress` bug with an open PR.
+  - **Bug:** nothing on this path moves an issue to `Ready` (not an issue status) or `Ready for test` — `analyze-bug` only adds the tag, Gate A's approval moves it to `In progress`, and `fix-single-bug` opens a draft PR at branch creation and sets `Ready for review` once it has marked the PR ready. A bug is therefore `In progress` while `fixing` (with an open draft PR from the first minutes) and `Ready for review` while `remediating`; check the PR too, because a worker that died after marking the PR ready leaves an `In progress` bug with an open non-draft PR.
     - no `llm-analyzed` tag → `analyzing`
     - `New` + `llm-analyzed` → **Gate A** (the plan was never approved, so re-present it)
-    - `Ready for review` or `In progress` with an open PR → `remediating` (record its number as `prNumber`)
-    - `In progress` with no open PR → `fixing` — never on status alone, which would re-spawn `fix-single-bug` and open a duplicate PR off `upstream/main`
+    - `Ready for review` or `In progress` with an open **non-draft** PR → `remediating` (record its number as `prNumber`)
+    - `In progress` with an open **draft** PR, or with no open PR → `fixing` — never on status alone, which would re-spawn `fix-single-bug` blindly; the worker resumes the existing `fix/<ref>-*` branch and draft instead of opening a duplicate PR off `upstream/main`
     - `Ready for review` with a merged PR → **close on evidence** ([`run-discipline.md`](run-discipline.md)) once the plan's post-merge proof exists; otherwise tell the human what is missing and stop
     - any other status (`Ready for review` with neither an open nor a merged PR, `Blocked` after an escalation, `Ready for test`, `Needs Info`, `Postponed`) → tell the human the status and stop; re-entering Gate A or `fixing` would re-drive a handed-back or escalated bug
 
