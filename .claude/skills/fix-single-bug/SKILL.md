@@ -1,7 +1,7 @@
 ---
 name: fix-single-bug
-description: Fix a single bug from Taiga on its own branch off upstream/main, opening a draft PR at branch creation and marking it ready at the end. Used by the fully-fix-bugs orchestrator.
-argument-hint: "<bug-ref> [--mark-done-on-merge]"
+description: Fix a single bug from Taiga on its own branch off upstream/main (or a given base branch), opening a draft PR at branch creation and marking it ready at the end. Used by the fully-fix-bugs orchestrator.
+argument-hint: "<bug-ref> [<base-branch>] [--mark-done-on-merge]"
 allowed-tools:
   - mcp__taiga-py__*
   - Bash(python -m py_compile *)
@@ -28,24 +28,24 @@ allowed-tools:
 
 # Fix Single Bug $ARGUMENTS
 
-Fix a single bug on its own branch off `upstream/main`, with TDD where the code is testable, and open a **draft** PR inside Heaven's repo (`MrsBohemian/Cholobots`) as soon as the branch exists, push every commit, and mark the PR ready when the fix is verified (procedure: [`../shared/early-draft-pr.md`](../shared/early-draft-pr.md)). This skill is used by the `fully-fix-bugs` orchestrator. It sets the Taiga issue to `In progress` while fixing and to `Ready for review` once the PR is ready; the orchestrator does the rest (monitoring, remediation, assignment, escalation) after PR monitoring.
+Fix a single bug on its own branch off `upstream/<base>` (`main` unless a base is given), with TDD where the code is testable, and open a **draft** PR inside Heaven's repo (`MrsBohemian/Cholobots`) as soon as the branch exists, push every commit, and mark the PR ready when the fix is verified (procedure: [`../shared/early-draft-pr.md`](../shared/early-draft-pr.md)). This skill is used by the `fully-fix-bugs` orchestrator. It sets the Taiga issue to `In progress` while fixing and to `Ready for review` once the PR is ready; the orchestrator does the rest (monitoring, remediation, assignment, escalation) after PR monitoring.
 
 Repo facts: branches are pushed to `upstream` (`MrsBohemian/Cholobots`) and PRs open inside it; `origin` is only a mirror. The shell's `GH_TOKEN` cannot see that repo, so every `gh` call is `env -u GH_TOKEN gh ... --repo MrsBohemian/Cholobots`. Taiga names are in `.claude/skills/shared/taiga-project.md`.
 
 ## Step 1: Parse argument and fetch bug details
 
-1. Extract the bug ref from `$ARGUMENTS` (e.g., `12`). If `$ARGUMENTS` also contains the token `--mark-done-on-merge`, note it: only then may Step 6 label the PR to close the bug on merge. `/fully-fix-bugs` passes it; overseer and manual runs do not.
+1. Parse `$ARGUMENTS`. The first token is `<bug-ref>` (e.g., `12`). The token `--mark-done-on-merge`, anywhere, is a flag: note it, since only then may Step 6 label the PR to close the bug on merge. `/fully-fix-bugs` passes it; overseer and manual runs do not. Any other remaining token is `<base>`, the branch to build on, at most one (more than one non-flag token: report the argument error and stop). Without a base token, `<base>` is `main`. The overseer's sprint mode passes a base for a bug stacked on an unmerged story (`overseer/batch-loop.md`, Base selection). Use `<bug-ref>` alone, never the raw arguments, in every Taiga call (`scripts/taiga-story.sh` reads a second positional as the project id). Examples: `12` is ref 12 on `main`; `12 feature/40-x --mark-done-on-merge` and `12 --mark-done-on-merge feature/40-x` are ref 12 on `feature/40-x` with the flag.
 2. Fetch the issue: `get_issue(project=39, ref=<bug-ref>)`. Note the `subject`, tags and status.
 3. If the issue is already `Closed` or `Rejected`, inform the caller and stop.
 
 ## Step 2: Setup branch
 
-Work in the current checkout, which is a git worktree when the orchestrator spawned you (`.claude/worktrees/bug-<ref>`). When nothing created one (an overseer spawn or a manual run in the main checkout), create it first and work only there: `git fetch upstream && git worktree add -b fix/<bug-ref>-<short-slug> <main checkout>/.claude/worktrees/bug-<bug-ref> upstream/main` (skip the add when that worktree already exists). Only when you created the worktree here, start its own local Supabase stack as its own Bash call (`scripts/supabase-local.sh start <main checkout>/.claude/worktrees/bug-<bug-ref> >/dev/null`; non-zero is a warning, not a stop) and report it in Step 7 so the caller stops it; a worktree the orchestrator created already has its stack, which the orchestrator stops. Never `cd` to the main checkout, check out other branches, `git reset --hard` or `git stash` (the stash is shared across worktrees).
+Work in the current checkout, which is a git worktree when the orchestrator spawned you (`.claude/worktrees/bug-<ref>`). When nothing created one (an overseer spawn or a manual run in the main checkout), create it first and work only there: `git fetch upstream +<base>:refs/remotes/upstream/<base> && git worktree add -b fix/<bug-ref>-<short-slug> <main checkout>/.claude/worktrees/bug-<bug-ref> upstream/<base>` (skip the add when that worktree already exists). Only when you created the worktree here, start its own local Supabase stack as its own Bash call (`scripts/supabase-local.sh start <main checkout>/.claude/worktrees/bug-<bug-ref> >/dev/null`; non-zero is a warning, not a stop) and report it in Step 7 so the caller stops it; a worktree the orchestrator created already has its stack, which the orchestrator stops. Never `cd` to the main checkout, check out other branches, `git reset --hard` or `git stash` (the stash is shared across worktrees).
 
-1. `git fetch upstream`
-2. If the current branch is already `fix/<bug-ref>-*`, keep it (resume). Otherwise the tree must be clean; create the branch from the fetched upstream tip: `git switch -c fix/<bug-ref>-<short-slug> upstream/main`. Slug from the issue subject (lowercase, hyphens, 3-4 words max).
+1. `git fetch upstream`, then `git fetch upstream +<base>:refs/remotes/upstream/<base>` (the explicit refspec creates the remote-tracking ref even in a single-branch clone). If that fetch fails because `<base>` is missing on `upstream`, handle it like a draft-push failure: set the issue `Blocked` with the `escalation-needed` tag, assign it to `"Jon Roberts"`, report the stderr and stop, before any investigation.
+2. If the current branch is already `fix/<bug-ref>-*`, keep it (resume). Otherwise the tree must be clean; create the branch from the fetched upstream tip: `git switch -c fix/<bug-ref>-<short-slug> upstream/<base>`. Slug from the issue subject (lowercase, hyphens, 3-4 words max).
 3. Set the issue to `In progress`: `update_issue(project=39, ref=<bug-ref>, status="In progress")`
-4. Open (or resume) the draft PR following **Open or resume the draft** in `early-draft-pr.md`: title `fix(#<ref>): <bug subject>`, base `main`, and `--label mark-done-on-merge` iff Step 1 saw `--mark-done-on-merge` **and** the bug's plan says `**Closes on merge:** eligible` (a missing line counts as not eligible; see [`../shared/merge-side-effects.md`](../shared/merge-side-effects.md); if the repo rejects the label, open the draft without it and say so in the report). If the push or `gh pr create` fails, set the issue `Blocked` with the `escalation-needed` tag (`update_issue(project=39, ref=<bug-ref>, status="Blocked", tags=[<existing...>, "escalation-needed"])`), assign it to `"Jon Roberts"` (`assign_item`), report the error text and stop, before any investigation.
+4. Open (or resume) the draft PR following **Open or resume the draft** in `early-draft-pr.md`: title `fix(#<ref>): <bug subject>`, base `<base>`, and `--label mark-done-on-merge` iff Step 1 saw `--mark-done-on-merge` **and** the bug's plan says `**Closes on merge:** eligible` (a missing line counts as not eligible; see [`../shared/merge-side-effects.md`](../shared/merge-side-effects.md); if the repo rejects the label, open the draft without it and say so in the report). On a base other than `main`, `taiga-sync` acts on the label only when the PR is merged into `main`, i.e. after `/merge-train` retargets it once its base lands; merged into the base branch, it is skipped and the bug closes on evidence. If the push or `gh pr create` fails, set the issue `Blocked` with the `escalation-needed` tag (`update_issue(project=39, ref=<bug-ref>, status="Blocked", tags=[<existing...>, "escalation-needed"])`), assign it to `"Jon Roberts"` (`assign_item`), report the error text and stop, before any investigation.
 
 ## Step 3: Investigate and fix
 
@@ -106,7 +106,7 @@ Fix every failure, then re-run.
    a. **Bug description excerpt**: the first paragraph of the issue description (or the first 2-3 sentences). If the description has a `## Steps to Reproduce` or similar section, extract that separately. Keep the excerpt under ~400 characters.
    b. **Root cause**: the root cause from the implementation plan if present, otherwise one sentence from your investigation.
    c. **Reproduction steps**: brief reproduction steps from the bug description if present. Omit this subsection if not available.
-5. Write the body below to a file and mark the draft ready following **Mark ready** in `early-draft-pr.md` (`gh pr edit --body-file`, `gh pr ready`, confirm `isDraft` is `false`). No `--reviewer`. The label was decided when the draft opened (Step 2.4). A branch that has no PR yet (a manual run on an older branch) takes the non-draft fallback, section 6 of that file, with `gh pr create --base main --head <branch> --title "fix(#<ref>): <bug subject>" --body-file <body> [--label mark-done-on-merge]` under the same label rule.
+5. Write the body below to a file and mark the draft ready following **Mark ready** in `early-draft-pr.md` (`gh pr edit --body-file`, `gh pr ready`, confirm `isDraft` is `false`). No `--reviewer`. The label was decided when the draft opened (Step 2.4). A branch that has no PR yet (a manual run on an older branch) takes the non-draft fallback, section 6 of that file, with `gh pr create --base <base> --head <branch> --title "fix(#<ref>): <bug subject>" --body-file <body> [--label mark-done-on-merge]` under the same label rule.
    - Body format:
      ```
      Fixes bug [#<ref>](https://backlog.growthgarage.org/project/cholo-bots/issue/<ref>)
@@ -144,7 +144,7 @@ Return:
 - Which bug was fixed (subject and ref)
 - Root cause (one sentence)
 - What regression tests were added, or where the manual test steps were posted
-- PR number and URL, and the branch name
+- PR number and URL, the branch name, and the base branch the PR targets
 - The Supabase stack you started in Step 2 (the worktree path), or "none started", so the caller can run `scripts/supabase-local.sh stop <worktree>` when it removes the worktree
 - Codex review result (the `REVIEW_POSTED`/`REVIEW_SKIPPED` line)
 - Check results (py_compile, and pytest/ruff pass/fail or "not configured")
