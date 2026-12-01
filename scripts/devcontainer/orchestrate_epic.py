@@ -1998,12 +1998,14 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
         # Read the story state before teardown destroys it: the phase
         # classification is not used here, but the branch is — it is what
         # lets a human (or a later dependent) find the escalated story's work.
+        draft_out = {}
         _, pr, _, branch = determine_outcome(ref, story.get("logFile"), story.get("containerId"),
-                                             state_dir=str(self.state_dir))
+                                             state_dir=str(self.state_dir), draft_out=draft_out)
         log(f"Story {ref} hit the rate limit {attempts} times — escalating, clone kept at "
             f"{story['clonePath']}")
         self._finish_story(story, "escalated", pr, outcome_label="rate_limit_exhausted",
-                           keep_clone=True, branch=branch)
+                           keep_clone=True, branch=branch,
+                           draft_pr=draft_out.get("draftPrNumber", "none"))
         return True
 
     def _running_container(self, container_id):

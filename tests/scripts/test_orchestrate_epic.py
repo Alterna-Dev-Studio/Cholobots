@@ -1366,6 +1366,23 @@ class TestCheckCompletionsTransientExit:
         assert "COMPLETED:101" not in out
         assert "SKIPPED:" not in out
 
+    def test_rate_limit_exhaustion_keeps_the_draft_pr(self, tmp_path, capsys):
+        """A pre-ready escalation must still report its draft PR, apart from prNumber."""
+        orch, _ = self._active_story_with_log(
+            tmp_path, self.RATE_LIMITED, transient_retries=MAX_TRANSIENT_RETRIES)
+        (tmp_path / "fully-implement-101.json").write_text(json.dumps(
+            {"phase": "implementing", "prNumber": None, "draftPrNumber": 42}))
+
+        orch.check_completions()
+
+        story = orch.sm.get_story(101)
+        assert story["outcome"] == "rate_limit_exhausted"
+        assert story["prNumber"] is None
+        assert story["draftPrNumber"] == 42
+        out = capsys.readouterr().out
+        assert "COMPLETED:101:escalated:none" in out
+        assert "DRAFT_PR:101:42" in out
+
     def test_rate_limit_retry_budget_exhausted_escalates_and_keeps_clone(self, tmp_path, capsys):
         """Giving up must not destroy the unpushed work: the container goes, the clone stays,
         and a human is asked to recover it."""

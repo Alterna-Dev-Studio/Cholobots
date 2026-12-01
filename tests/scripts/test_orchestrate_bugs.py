@@ -2272,6 +2272,18 @@ class TestCompleteWithDraftPrEscalates:
         assert bug["prNumber"] is None
         assert bug["draftPrNumber"] == 42
 
+    def test_resume_reports_the_draft_pr_outcome_label(self, tmp_path, monkeypatch, capsys):
+        orch = self._orch(tmp_path, monkeypatch,
+                          {"phase": "complete", "prNumber": 42}, draft=True)
+        monkeypatch.setattr(orch, "_teardown_finished", lambda *a, **k: None)
+
+        orch._resume()
+
+        bug = orch.sm.get_bug(101)
+        assert bug["status"] == "escalated"
+        assert bug["outcome"] == "draft_pr"
+        assert "COMPLETED:101:draft_pr:42" in capsys.readouterr().out
+
     def test_ready_pr_stays_complete(self, tmp_path, monkeypatch):
         orch = self._orch(tmp_path, monkeypatch,
                           {"phase": "complete", "prNumber": 42}, draft=False)

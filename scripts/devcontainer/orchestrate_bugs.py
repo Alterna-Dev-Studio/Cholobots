@@ -849,10 +849,10 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                     ref,
                     status=status, outcome=outcome_label,
                     completedAt=utcnow_iso(), prNumber=pr_value, pid=None,
-                draftPrNumber=draft_pr,
+                    draftPrNumber=draft_pr,
                 )
                 self._teardown_finished(ref, bug["clonePath"], outcome_label)
-                emit(f"COMPLETED:{ref}:{outcome}:{pr}")
+                emit(f"COMPLETED:{ref}:{outcome_label}:{pr}")
                 if outcome == "escalated" and draft_pr is not None:
                     emit(f"DRAFT_PR:{ref}:{draft_pr}")
             elif no_pr_downgrade:
