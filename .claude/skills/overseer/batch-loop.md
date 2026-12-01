@@ -74,7 +74,8 @@ classify every `pending` item:
   - `waiting on Jon: <what>` — the item waits on a Jon decision or a JON-ONLY step: it carries
     `escalation-needed`, sits at Blocked assigned to Jon, has an open gate question awaiting his
     answer, or every open task on it has a `## Gate` section naming Jon, a credential, an admin
-    setting, or spend;
+    setting, or spend, or its mode file classifies it so (`sprint-mode.md` **S4**: a multi-parent
+    item with no integration-branch convention);
   - `waiting on real use: <what>` — every open task's `## Gate` names real-world usage, a live
     event, or post-merge evidence that only time produces.
 
@@ -116,8 +117,8 @@ overseer's own session. An adopted item joins the array as `pending` and is orde
 Scoped to epic mode: an epic story's dependency-satisfaction definition (E3) and its
 `epic/<epic-ref>-integration-<ref>` branch naming below are epic mode's. Sprint mode has its own
 dependency-satisfaction definition and base-selection cases (`sprint-mode.md` **S4**), which reuses
-the two-or-more-upstream branch-naming case only when a sprint item carries an epic ref, escalates a
-multi-parent item that lacks one, and otherwise follows this section unchanged — including the
+the two-or-more-upstream branch-naming case only when a sprint item carries an epic ref, holds a
+multi-parent item that lacks one as blocked (`waiting on Jon`, `sprint-mode.md` **S4**), and otherwise follows this section unchanged — including the
 single-upstream stacking case below, which covers a sprint bug as well as a sprint story.
 
 The conductor **never creates a branch** — `SKILL.md`'s tool grant has no `Bash(git *)` in any form

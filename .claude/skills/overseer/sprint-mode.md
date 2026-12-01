@@ -133,9 +133,13 @@ Sprint items **absent from the diagram** are ordered LAST and flagged "no diagra
   `merge_train.py` looks for a synthetic integration PR. If the item carries an epic (the story's
   epic link; issues never have one), use that epic's ref and the ordinary
   `epic/<epic-ref>-integration-<ref>` convention from `batch-loop.md`'s **Base selection** section.
-  Otherwise this case has no supported branch name — record the item `escalated` with reason
-  "multi-parent sprint item has no integration-branch convention" rather than inventing one; see
-  **Known limitations**.
+  Otherwise, when every dependency is satisfied, two or more are unmerged (read live with
+  `env -u GH_TOKEN gh pr view <n> --repo MrsBohemian/Cholobots --json mergedAt`, as `batch-loop.md`
+  says) and the item carries no epic, spawn no worker and do not record it `escalated`: leave the
+  row `pending` with `blockedOn` set to "waiting on Jon: multi-parent sprint item has no
+  integration-branch convention; unmerged upstreams #<a>, #<b>; merge all but one, or move #<ref>
+  to a later sprint". It counts as blocked under `batch-loop.md`'s **Idle exit**. See **Known
+  limitations**.
 - A **bug** with exactly one satisfied-but-unmerged upstream is stacked like a story, per
   `batch-loop.md`'s **Base selection**: the spawn passes that upstream's recorded `featureBranch`
   as `fix-single-bug`'s positional base (`'<ref> <featureBranch>'`), and the item row records it as
@@ -259,8 +263,21 @@ has no listing tool, so S1 cannot rank or offer candidates the way a listing wou
 stop-and-report run terminations on the delegated path — plus S1's name-miss and S3's
 wiki-confirmation gates. A sprint run is not unattended under `overseer-conductor`.
 
-**No integration-branch convention for a multi-parent bug.** `scripts/lib/integration_branch.py`
-names branches `epic/<epic-ref>-integration-<ref>`; an issue never carries an epic, so a bug with
-2+ unmerged upstreams inside a sprint has no supported integration-branch name at all (S4).
-Extending the tooling to cover this is separate work — until then, escalate that item rather than
-inventing a branch name `merge_train.py` cannot parse.
+**No integration-branch convention for a multi-parent item without an epic.**
+`scripts/lib/integration_branch.py` names branches `epic/<epic-ref>-integration-<ref>`; an issue
+never carries an epic (and a sprint story without an epic link is the same case), so an item with
+2+ unmerged upstreams inside a sprint has no supported integration-branch name (S4). This is policy,
+decided by story #347 on 2026-12-01 because neither Baseline milestone holds an item that depends
+on two unfinished items; a real need reopens the option of a sprint integration-branch convention.
+The item is held as a blocked row (`pending`, `blockedOn` "waiting on Jon: ..."), not recorded
+`escalated`: an `escalated` row is terminal and never re-selected, and it would fire the Cascade
+over its dependents for what is not a failure. Jon has two actions:
+
+1. Merge the listed upstream PRs until at most one is unmerged (`/merge-train` or by hand), then
+   resume with `/overseer sprint <milestoneId>`. The Idle exit re-classifies the row live, and
+   S4's single-parent rule stacks the item on the remaining upstream's `featureBranch`, or bases it
+   on `main` when none remains.
+2. Or move the item to a later milestone in Taiga; on resume, re-enumeration drops its row.
+
+Never hand-create a `sprint/...` or `epic/...` branch for it: `merge_train.py` cannot parse the
+first and would read the wrong epic's dependencies from the second.
