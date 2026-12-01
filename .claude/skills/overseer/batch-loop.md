@@ -42,8 +42,11 @@ dependency is satisfied (satisfaction is defined per mode — see each mode file
 the **lowest ref** (in a mixed-kind batch, lowest ref regardless of kind), run it, recompute. An
 item **absent from the parsed dependency map** has no dependencies to satisfy and so is trivially
 ready — exclude it from the ready-set anyway while any item **present in the map** is still
-`pending`, so a no-diagram item never jumps ahead of a mapped one. Only once every mapped item has
-left `pending` does the no-diagram remainder become selectable, lowest ref first.
+`pending` and can still become agent-actionable in this run, so a no-diagram item never jumps ahead
+of a mapped one. A mapped row held by a `waiting on Jon` or `waiting on real use` `blockedOn` (see
+**Idle exit**), or depending on one, cannot, so it does not hold the remainder back. Once every
+mapped item has left `pending` or is held that way, the no-diagram remainder becomes selectable,
+lowest ref first.
 
 **Invariant**: after driving a selected item, its row **must** leave `pending` for `complete`,
 `escalated`, `skipped`, or `external-complete` — any other outcome is recorded `escalated` with a
@@ -140,6 +143,11 @@ A non-zero `gh` exit is not "no PR": record nothing for that row, hold its depen
 `waiting on Jon: PR lookup for #<ref> failed: <first stderr line>`, and retry on the next resume.
 The Taiga `PR:` comment is not a source, because the conductor's tools cannot read comments
 (`get_story` and `get_issue` return none, and `scripts/taiga-comment.sh` only posts).
+
+A failed lookup leaves the row at `prNumber: null`, the same value as a no-PR upstream, so the hold
+is what tells them apart: the dependent's `blockedOn` stays until a resume re-runs the lookup and it
+succeeds, and the Idle exit's classification before each selection keeps that `blockedOn` rather
+than re-deriving the dependent as agent-actionable from the null row.
 
 ## Base selection
 
