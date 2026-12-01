@@ -11,6 +11,7 @@ Inputs: `<ref>`, the branch prefix (`fix` or `feature`), `<base>`, the final PR 
 **Resume first.**
 
 1. `git ls-remote --heads upstream '<prefix>/<ref>-*'`. If a branch exists and the checkout is not on it, fetch and switch to it instead of cutting a new one: `git fetch upstream +<b>:refs/remotes/upstream/<b>`, then `git switch --track -c <b> upstream/<b>`. Worktree callers keep their own worktree rules (never switch a worktree that is on another branch).
+   Callers cut their local `fix/<ref>-<slug>` branch from the base *before* this procedure, so the checkout is often already on a new local branch that has no commits beyond `<base>` while the draft's branch exists on `upstream` (a resumed run, possibly under a different slug). Reconcile instead of opening a second branch: when `git rev-list --count upstream/<base>..HEAD` is `0`, `git switch -C <b> upstream/<b>` (after the fetch above) moves to the remote branch and drops the empty local one. When the local branch carries commits (unpushed work), keep them: `git switch -c <b> upstream/<b>` and `git cherry-pick upstream/<base>..<local>` onto it (resolve or escalate on a conflict), then push as in section 2. A non-fast-forward push is never the answer; it means this reconcile was skipped.
 2. `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <b> --state open --json number,isDraft --jq '.[0]'`. Reuse an open PR (draft or not); never open a second one. Record its number as `draftPrNumber` when it is a draft.
 
 **New branch.**
