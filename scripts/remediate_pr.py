@@ -17,7 +17,7 @@ Exit codes:
   13  NEEDS_REBASE (PR has merge conflicts)
   14  PENDING (no CI verdict within the bounded wait window, or the Codex review is
       still running; re-invoke with --resume)
-  1   Unexpected error
+  1   Unexpected error, or the PR is still a draft (run gh pr ready first)
 
 On --resume from an "awaiting_fix" or "awaiting_comment_resolution" phase (i.e. after
 an agent pushed a fix), this script requests a Codex review pass via
@@ -57,6 +57,9 @@ EXIT_PENDING = 14
 
 # Prefix of the stderr line monitor-pr-stability.sh prints when the repo has no CI at all.
 NO_CI_NOTE_PREFIX = "NOTE: no CI checks configured"
+
+# The repo every gh call targets; the orchestrators read the same variable.
+GH_REPO = os.environ.get("GH_REPO", "MrsBohemian/Cholobots")
 
 # Phases from which resuming means an agent just pushed a fix, so a re-review is due.
 REVIEW_TRIGGER_PHASES = ("awaiting_fix", "awaiting_comment_resolution")
@@ -235,6 +238,20 @@ def run_cmd(cmd, check=True, capture=True):
     )
 
 
+def pr_is_draft(pr_number):
+    """Return True/False for the PR's draft state, or None when gh cannot say."""
+    rc, out, _ = run_cmd(
+        [
+            "env", "-u", "GH_TOKEN", "gh", "pr", "view", str(pr_number),
+            "--repo", GH_REPO, "--json", "isDraft", "-q", ".isDraft",
+        ],
+        check=False,
+    )
+    if rc != 0 or out not in ("true", "false"):
+        return None
+    return out == "true"
+
+
 def write_action_request(action_path, action, pr_number, state_file, details):
     """Write an action-request JSON file for the skill wrapper."""
     data = {
@@ -269,6 +286,13 @@ def main():
         log(f"Starting remediation for PR #{pr_number} (max failures: {args.max_failures})")
 
     action_path = f"/tmp/remediate-pr-{pr_number}-action.json"
+
+    draft = pr_is_draft(pr_number)
+    if draft:
+        log(f"PR #{pr_number} is a draft; mark it ready (gh pr ready) before remediation")
+        return EXIT_ERROR
+    if draft is None:
+        log(f"Could not read the draft state of PR #{pr_number}; continuing with the stability check (draft state unknown)")
 
     if args.resume_path and sm.state.get("phase") in REVIEW_TRIGGER_PHASES:
         log(f"Resuming after agent intervention; requesting a Codex review pass for PR #{pr_number}")

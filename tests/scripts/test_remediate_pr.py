@@ -25,6 +25,17 @@ from remediate_pr import (
     EXIT_PENDING,
 )
 
+_REAL_PR_IS_DRAFT = remediate_pr.pr_is_draft
+
+
+@pytest.fixture(autouse=True)
+def pr_is_ready(monkeypatch):
+    """Most tests are about monitoring, so the draft lookup answers "not a draft".
+
+    The classes that exercise the lookup itself override this fixture with a same-named fixture.
+    """
+    monkeypatch.setattr("remediate_pr.pr_is_draft", lambda pr_number: False)
+
 
 class TestParseArgsBasic:
     """Parses PR number and default options."""
@@ -1022,3 +1033,119 @@ class TestRemediateFilesStayPrivate:
         assert os.stat(state_path).st_mode & 0o777 == 0o600
         assert os.stat(action_path).st_mode & 0o777 == 0o600
 
+
+
+def _seed_state(tmp_path, phase):
+    state_path = str(tmp_path / "state.json")
+    with open(state_path, "w") as f:
+        json.dump(
+            {
+                "prNumber": 42,
+                "maxFailures": 5,
+                "buildFailureCount": 0,
+                "phase": phase,
+                "taigaId": None,
+                "taigaType": None,
+                "lastResult": None,
+            },
+            f,
+        )
+    return state_path
+
+
+def _fake_gh(commands, draft_reply):
+    """run_cmd fake: answers the isDraft query with draft_reply, everything else is STABLE."""
+
+    def fake_run_cmd(cmd, check=True, capture=True):
+        commands.append(cmd)
+        if "isDraft" in cmd:
+            return draft_reply
+        return (0, "STABLE", "")
+
+    return fake_run_cmd
+
+
+class TestPrIsDraft:
+    @pytest.fixture(autouse=True)
+    def pr_is_ready(self):
+        """Override: these tests call the real lookup."""
+
+    @pytest.mark.parametrize(
+        "reply,expected",
+        [
+            ((0, "true", ""), True),
+            ((0, "false", ""), False),
+            ((1, "", "boom"), None),
+            ((0, "maybe", ""), None),
+            ((0, "", ""), None),
+        ],
+    )
+    def test_maps_gh_output(self, monkeypatch, reply, expected):
+        monkeypatch.setattr("remediate_pr.run_cmd", lambda cmd, check=True, capture=True: reply)
+        assert _REAL_PR_IS_DRAFT(42) is expected
+
+    def test_queries_the_pipeline_repo_without_gh_token(self, monkeypatch):
+        commands = []
+        monkeypatch.setattr("remediate_pr.run_cmd", _fake_gh(commands, (0, "false", "")))
+        _REAL_PR_IS_DRAFT(42)
+        cmd = commands[0]
+        assert cmd[:5] == ["env", "-u", "GH_TOKEN", "gh", "pr"]
+        assert "42" in cmd
+        assert cmd[cmd.index("--repo") + 1] == "MrsBohemian/Cholobots"
+
+
+class TestDraftPrRefused:
+    @pytest.fixture(autouse=True)
+    def pr_is_ready(self, monkeypatch):
+        """Override: main() runs the real lookup against each test's run_cmd fake."""
+
+    def test_draft_pr_exits_error_without_monitoring(self, monkeypatch, tmp_path, capsys):
+        state_path = str(tmp_path / "remediate-pr-42.json")
+        action_path = "/tmp/remediate-pr-42-action.json"
+        if os.path.exists(action_path):
+            os.remove(action_path)
+        commands = []
+        monkeypatch.setattr("remediate_pr.run_cmd", _fake_gh(commands, (0, "true", "")))
+        monkeypatch.setattr("sys.argv", ["remediate_pr.py", "42"])
+        original_init = StateManager.__init__
+        monkeypatch.setattr(
+            StateManager, "__init__", lambda self, path: original_init(self, state_path)
+        )
+
+        assert main() == EXIT_ERROR
+
+        assert not any("monitor-pr-stability.sh" in str(c) for c in commands)
+        assert not os.path.exists(action_path)
+        assert "draft" in capsys.readouterr().err
+        with open(state_path) as f:
+            assert json.load(f)["phase"] == "monitoring"
+
+    def test_ready_pr_proceeds_to_monitoring(self, monkeypatch, tmp_path):
+        state_path = _seed_state(tmp_path, "monitoring")
+        commands = []
+        monkeypatch.setattr("remediate_pr.run_cmd", _fake_gh(commands, (0, "false", "")))
+        monkeypatch.setattr("sys.argv", ["remediate_pr.py", "--resume", state_path])
+
+        assert main() == EXIT_STABLE
+        assert any("monitor-pr-stability.sh" in str(c) for c in commands)
+
+    def test_draft_lookup_failure_proceeds(self, monkeypatch, tmp_path, capsys):
+        state_path = _seed_state(tmp_path, "monitoring")
+        commands = []
+        monkeypatch.setattr("remediate_pr.run_cmd", _fake_gh(commands, (1, "", "api down")))
+        monkeypatch.setattr("sys.argv", ["remediate_pr.py", "--resume", state_path])
+
+        assert main() == EXIT_STABLE
+        assert any("monitor-pr-stability.sh" in str(c) for c in commands)
+        assert "draft" in capsys.readouterr().err
+
+    def test_resume_rechecks_draft_before_codex_review(self, monkeypatch, tmp_path):
+        state_path = _seed_state(tmp_path, "awaiting_fix")
+        commands = []
+        monkeypatch.setattr("remediate_pr.run_cmd", _fake_gh(commands, (0, "true", "")))
+        monkeypatch.setattr("sys.argv", ["remediate_pr.py", "--resume", state_path])
+
+        assert main() == EXIT_ERROR
+        assert not any("codex-review-pr.sh" in str(c) for c in commands)
+        with open(state_path) as f:
+            assert json.load(f)["phase"] == "awaiting_fix"
