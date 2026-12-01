@@ -142,7 +142,20 @@ Sprint items **absent from the diagram** are ordered LAST and flagged "no diagra
   `baseBranch`. Its PR targets that branch; `/merge-train` retargets it onto `main` once the parent
   lands. Never merge it into the story branch by hand: `taiga-sync` skips a PR that was not merged
   into `main`. A bug resumed in `fixing` is re-spawned with its recorded `baseBranch` (after a
-  state-file loss, the `baseRefName` of its open draft PR), never without it.
+  state-file loss, the `baseRefName` of its open draft PR), never without it. **Reconcile before
+  every spawn or resume:** read the draft PR's live `baseRefName` (`env -u GH_TOKEN gh pr view <n>
+  --repo MrsBohemian/Cholobots --json baseRefName,mergedAt`) and the parent's `mergedAt`. When the
+  parent has merged (the train may have retargeted the draft to `main` and deleted the parent
+  branch), set `baseBranch` to the PR's live base, `main` after a retarget, and pass that; never
+  pass a recorded base whose branch may be gone. `fix-single-bug` escalates on a base mismatch
+  rather than guess.
+- **Resolve a skipped prerequisite's PR metadata before base selection.** An upstream recorded
+  `external-complete` in S2.6 (a story already at `Ready for review`) has no `prNumber` or
+  `featureBranch` yet. Before choosing a bug's base, look them up with `epic-mode.md` E1 step 3's
+  lookup (the `PR:` comment on the story, else `gh pr list --search "<ref> in:title"`, then
+  `gh pr view <n> --json headRefName,baseRefName,mergedAt`); an unmerged result supplies the
+  `featureBranch`, and no PR found means no usable branch, so treat that bug as having an
+  unsatisfiable base and escalate it rather than spawn it on `main`.
 
 Each selected item drops into the **existing per-item lifecycle unchanged**, with its own Gate A /
 Gate B and its own `~/.local/state/overseer/cholobots-<kind>-<ref>.json`:

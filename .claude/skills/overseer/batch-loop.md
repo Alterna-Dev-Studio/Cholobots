@@ -218,4 +218,4 @@ through `senior-software-developer`. The mode fragment supplies which worker ski
 for a story: `"Follow the implement-story skill with arguments '<ref>[ <base>]'. End your final
 message with exactly one sentinel line: COMPLETE, NEEDS_CLARIFICATION: <question>, or BLOCKED:
 <reason>."`, and for a sprint bug: `"Follow the fix-single-bug skill with arguments '<ref>[ <base>]'.
-End your final message with exactly one sentinel line: ..."` (same sentinel sentence; see `SKILL.md`, **Delegation idiom**).
+End your final message with exactly one sentinel line: COMPLETE, NEEDS_CLARIFICATION: <question>, or BLOCKED: <reason>."` (the same sentinel sentence as for a story; see `SKILL.md`, **Delegation idiom**).
