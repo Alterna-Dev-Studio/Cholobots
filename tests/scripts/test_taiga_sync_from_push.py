@@ -32,13 +32,13 @@ AFTER = "a" * 40
 
 
 def gh_pr(number, title="", body="", branch="feature/x", labels=(), merged=True, base="main",
-          merged_at="2026-11-09T12:00:00Z"):
+          merged_at="2026-11-09T12:00:00Z", head_repo="MrsBohemian/Cholobots"):
     """A PR in the shape GET repos/{repo}/commits/{sha}/pulls (and GET pulls) returns."""
     return {
         "number": number,
         "title": title,
         "body": body,
-        "head": {"ref": branch},
+        "head": {"ref": branch, "repo": {"full_name": head_repo} if head_repo else None},
         "base": {"ref": base},
         "labels": [{"name": name} for name in labels],
         "merged_at": merged_at if merged else None,
@@ -139,6 +139,7 @@ def test_returned_pr_carries_what_the_update_needs():
         "labels": ["close-tasks-on-merge"],
         "url": "https://github.com/MrsBohemian/Cholobots/pull/8",
         "merged_at": "2026-11-09T12:00:00Z",
+        "head_repo": "MrsBohemian/Cholobots",
     }
 
 
@@ -153,11 +154,12 @@ def test_min_pr_env_defaults_to_8_and_rejects_non_int():
 # --- merged sub-PRs -----------------------------------------------------------
 
 
-def parent_pr(number=20, branch="feature/346-x", merged_at="2026-11-09T12:00:00Z"):
+def parent_pr(number=20, branch="feature/346-x", merged_at="2026-11-09T12:00:00Z",
+              head_repo="MrsBohemian/Cholobots"):
     [pr] = upstream_prs_for_commits(
         ["s1"],
         fake_fetch({"s1": [gh_pr(number, title=f"#346: parent {number}", branch=branch,
-                                 merged_at=merged_at)]}),
+                                 merged_at=merged_at, head_repo=head_repo)]}),
         min_pr=8,
         log=lambda _: None,
     )
@@ -183,6 +185,7 @@ def test_merged_sub_pr_is_synced_after_its_parent():
         "labels": ["mark-done-on-merge"],
         "url": "https://github.com/MrsBohemian/Cholobots/pull/21",
         "merged_at": "2026-11-09T11:00:00Z",
+        "head_repo": "MrsBohemian/Cholobots",
     }
     assert "PR #21 merged into feature/346-x, reaches main through #20" in logs
 
@@ -226,6 +229,32 @@ def test_sub_pr_seen_from_two_parents_is_synced_once():
     prs = with_merged_sub_prs([parent_pr(20, branch="feature/a"), parent_pr(21, branch="feature/b")],
                               children, min_pr=8, log=lambda _: None)
     assert numbers(prs) == [20, 22, 21]
+
+
+def test_sub_pr_below_floor_is_not_synced_but_its_sub_prs_are():
+    logs = []
+    children = fake_children({
+        "feature/346-x": [gh_pr(7, base="feature/346-x", branch="feature/old",
+                                merged_at="2026-11-09T11:00:00Z")],
+        "feature/old": [gh_pr(22, base="feature/old", branch="fix/361-y",
+                              merged_at="2026-11-09T10:00:00Z")],
+    })
+    prs = with_merged_sub_prs([parent_pr()], children, min_pr=8, log=logs.append)
+    assert numbers(prs) == [20, 22]
+    assert "PR #22 merged into feature/old, reaches main through #7" in logs
+
+
+def test_fork_head_branch_is_not_looked_up():
+    logs = []
+
+    def children(branch):
+        raise AssertionError(f"unexpected lookup of {branch!r}")
+
+    for head_repo in ("someone/Cholobots", None):
+        prs = with_merged_sub_prs([parent_pr(branch="main", head_repo=head_repo)], children,
+                                  min_pr=8, log=logs.append)
+        assert numbers(prs) == [20]
+    assert any("PR #20" in line and "fork" in line for line in logs)
 
 
 def test_sub_pr_below_floor_is_skipped():

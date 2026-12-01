@@ -101,14 +101,17 @@ def fetch_merged_children(branch, token, repo=UPSTREAM_REPO):
 
 def _selected(pr):
     """The fields sync_pr and the sub-PR walk need, in one shape for parents and sub-PRs."""
+    head = pr.get("head") or {}
     return {
         "number": pr["number"],
         "title": pr.get("title") or "",
         "body": pr.get("body") or "",
-        "branch": (pr.get("head") or {}).get("ref") or "",
+        "branch": head.get("ref") or "",
         "labels": [label["name"] for label in pr.get("labels") or []],
         "url": pr["html_url"],
         "merged_at": pr["merged_at"],
+        # A fork PR's head ref names a branch in the fork (or a deleted fork: None).
+        "head_repo": (head.get("repo") or {}).get("full_name") or "",
     }
 
 
@@ -144,7 +147,7 @@ def _merged_time(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def with_merged_sub_prs(prs, fetch_children, min_pr, log=print):
+def with_merged_sub_prs(prs, fetch_children, min_pr, repo=UPSTREAM_REPO, log=print):
     """The given PRs, each followed depth-first by the PRs merged into its branch before it merged.
 
     A sub-PR (a stacked bug or story PR merged into another PR's branch) is synced
@@ -153,12 +156,18 @@ def with_merged_sub_prs(prs, fetch_children, min_pr, log=print):
     /merge-train rebases and squash-merges parents, which drops a sub-PR's commits
     from main. Accepted residual risk: if a branch name is reused after its PR closed
     unmerged, a sub-PR merged into the old branch is synced with the new parent.
+    Only branches of `repo` are followed: a fork PR's head ref names a fork branch.
+    A merged sub-PR below `min_pr` is not synced, but its own sub-PRs are followed.
     """
     seen = {pr["number"] for pr in prs}
     result = []
 
     def walk(parent):
         if not parent["branch"]:
+            return
+        if parent["head_repo"] != repo:
+            log(f"PR #{parent['number']} comes from fork {parent['head_repo'] or '(deleted)'}; "
+                f"its sub-PRs are not looked up")
             return
         parent_merged = _merged_time(parent["merged_at"])
         for child in fetch_children(parent["branch"]):
@@ -172,7 +181,9 @@ def with_merged_sub_prs(prs, fetch_children, min_pr, log=print):
             elif _merged_time(child["merged_at"]) > parent_merged:
                 log(f"PR #{number} ({where}) merged after #{parent['number']}, skipped")
             elif number < min_pr:
-                log(f"PR #{number} ({where}) is below {MIN_PR_ENV}={min_pr}, skipped")
+                log(f"PR #{number} ({where}) is below {MIN_PR_ENV}={min_pr}, skipped; "
+                    f"its sub-PRs are still followed")
+                walk(_selected(child))
             else:
                 log(f"PR #{number} merged into {parent['branch']}, "
                     f"reaches main through #{parent['number']}")
