@@ -184,7 +184,8 @@ Same parameters as S4; the pause writes `phase: "paused"` to
 ## S6: Report
 
 A per-item outcome table **with a `kind` column**, including `external-complete` and "no diagram
-node" rows; the chosen wiki page and its coverage; the fallback announcement if one fired; and any
+node" rows and, after an Idle exit, every blocked `pending` row with its `blockedOn` (the sprint
+hand-off, `batch-loop.md` **Idle exit**); the chosen wiki page and its coverage; the fallback announcement if one fired; and any
 state-file-loss gap; and every `filedItems` entry with the `spawnCount`. An item closes on
 evidence ([`run-discipline.md`](run-discipline.md)); the milestone's own status is Jon's call.
 
