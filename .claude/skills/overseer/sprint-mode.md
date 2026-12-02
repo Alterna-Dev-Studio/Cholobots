@@ -26,8 +26,8 @@ run), `Read` **both** this file **and** [`batch-loop.md`](batch-loop.md), and ec
 `get_sprint_board(project=39, sprint=<arg>, with_tasks=false)` — the workflow server resolves an id
 or an exact name and returns the milestone's `id`, name, and its stories.
 
-- **No match** → stop and say so. Project 39 has no milestones yet, so this is today's outcome
-  until Jon plans one (`plan_sprint`).
+- **No match** → stop and say so. Project 39 uses milestones; their names and dates live in
+  Taiga, not in this file (`../shared/taiga-project.md`).
 - The workflow server has no milestone-listing tool, so there is no substring match and no
   multiple-match case; ask the human for the exact name when the lookup misses
   (`AskUserQuestion`; under `overseer-conductor`: stop-and-report).
@@ -136,21 +136,37 @@ Sprint items **absent from the diagram** are ordered LAST and flagged "no diagra
   Otherwise this case has no supported branch name — record the item `escalated` with reason
   "multi-parent sprint item has no integration-branch convention" rather than inventing one; see
   **Known limitations**.
-- A **bug** with exactly one satisfied-but-unmerged upstream has the same problem one level down:
-  `batch-loop.md`'s **Base selection** stacks a story from its dependency's `featureBranch` via
-  `implement-story <ref> <base>`'s positional base argument, but `fix-single-bug` takes no such
-  argument — it always branches from `upstream/main` and opens its PR against `main`. Record the
-  item `escalated` with reason "sprint bug has an unmerged dependency; fix-single-bug has no
-  base-branch argument" rather than routing it through `fix-single-bug` anyway; see **Known
-  limitations**.
+- A **bug** with exactly one satisfied-but-unmerged upstream is stacked like a story, per
+  `batch-loop.md`'s **Base selection**: the spawn passes that upstream's recorded `featureBranch`
+  as `fix-single-bug`'s positional base (`'<ref> <featureBranch>'`), and the item row records it as
+  `baseBranch`. Its PR targets that branch; `/merge-train` retargets it onto `main` once the parent
+  lands. Like every item, it is merged by `/merge-train` only after Jon's Gate B review has moved the bug to a closed status (`scripts/merge_train.py` skips an item that is not Done/Closed), so the hand-back names that step. Never merge it into the story branch by hand: `taiga-sync` skips a PR that was not merged
+  into `main`. A bug resumed in `fixing` is re-spawned with its recorded `baseBranch` (after a
+  state-file loss, the `baseRefName` of its open draft PR), never without it. **Reconcile before
+  every spawn or resume:** read the draft PR's live `baseRefName` (`env -u GH_TOKEN gh pr view <n>
+  --repo MrsBohemian/Cholobots --json baseRefName,mergedAt`) and the parent's `mergedAt`. When the
+  parent has merged (the train may have retargeted the draft to `main` and deleted the parent
+  branch), set `baseBranch` to the PR's live base, `main` after a retarget, and pass that; never
+  pass a recorded base whose branch may be gone. `fix-single-bug` escalates on a base mismatch
+  rather than guess.
+- **Resolve a skipped prerequisite's PR metadata before base selection.** An upstream recorded
+  `external-complete` in S2.6 (a story at `Done`, `Ready for review` or `Ready for test`, or an
+  issue with a closed status) has no `prNumber` or `featureBranch` yet. Before choosing a bug's
+  base, look them up for **every** such story and issue prerequisite, not only `Ready for review`,
+  with `epic-mode.md` E1 step 3's lookup (the `PR:` comment on the story or issue, else
+  `gh pr list --search "<ref> in:title"`, then
+  `gh pr view <n> --json headRefName,baseRefName,mergedAt`); an unmerged result supplies the
+  `featureBranch`, and no PR found means no usable branch, so treat that bug as having an
+  unsatisfiable base and escalate it rather than spawn it on `main`.
 
 Each selected item drops into the **existing per-item lifecycle unchanged**, with its own Gate A /
 Gate B and its own `~/.local/state/overseer/cholobots-<kind>-<ref>.json`:
 
 - a **story** → `senior-software-developer` with `analyze-story`, then `senior-software-developer`
   with `implement-story`;
-- a **bug with every upstream merged (or none)** → `senior-software-developer` with `analyze-bug`,
-  then `senior-software-developer` with `fix-single-bug` — **never `fix-bugs`**, which takes no
+- a **bug** → `senior-software-developer` with `analyze-bug`, then `senior-software-developer`
+  with `fix-single-bug` and `'<ref>'` when every upstream is merged (or none), or
+  `'<ref> <featureBranch>'` with exactly one satisfied-but-unmerged upstream — **never `fix-bugs`**, which takes no
   argument and sweeps the whole project (`SKILL.md` Known limitations).
 
 Base selection, the `gh pr view` merge-state read, and stacked-PR base selection are
@@ -231,9 +247,10 @@ type, and re-parse the recorded wiki page (`wikiSlug`) rather than re-running di
 
 ## Known limitations
 
-**No milestones and no sprint diagrams yet.** Project 39 has no milestones, so S1 misses until Jon
-plans one, and none of its wiki pages carries a `## Dependency Diagram` section, so a real sprint
-run lands on the confirmed-fallback (ref-ascending) path. Authoring those pages is separate work.
+**No sprint diagrams yet.** None of the wiki pages S3 considers carries a sprint
+`## Dependency Diagram` section (the one on `cross-project-execution-order` is the namespaced
+roadmap, which S3 excludes), so a real sprint run lands on the confirmed-fallback (ref-ascending)
+path until someone writes one. Authoring those pages is separate work.
 
 **Exact milestone names only.** The workflow server resolves a milestone by id or exact name and
 has no listing tool, so S1 cannot rank or offer candidates the way a listing would.
@@ -247,10 +264,3 @@ names branches `epic/<epic-ref>-integration-<ref>`; an issue never carries an ep
 2+ unmerged upstreams inside a sprint has no supported integration-branch name at all (S4).
 Extending the tooling to cover this is separate work — until then, escalate that item rather than
 inventing a branch name `merge_train.py` cannot parse.
-
-**No stacked-base support for a single-parent bug.** `fix-single-bug` — the only bug worker sprint
-mode is permitted to spawn — always branches from `upstream/main` and opens its PR against `main`;
-it has no positional base-branch argument the way `implement-story` does. A sprint bug with exactly
-one satisfied-but-unmerged upstream therefore cannot be stacked on that upstream's `featureBranch`
-(S4). Giving `fix-single-bug` a base-branch argument is a leaf-skill change, so escalate that item
-rather than running it against `main` anyway.

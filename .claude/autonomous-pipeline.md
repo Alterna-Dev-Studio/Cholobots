@@ -20,7 +20,7 @@
 | `/fully-analyze-stories <epic-ref> [N]` | Autonomously analyze all stories in an epic | Parallel analysis (default 3), question queue for missing info; ends by writing a validated epic dependency diagram |
 | `/fully-fix-bugs [filter flags] [--yes]` | Autonomously fix all open bugs end-to-end | Sequential fixing, one worktree per bug, PR monitoring, remediation, Taiga updates |
 | `/fix-bugs [filter flags] [--yes]` | Fix open bugs one at a time, each on its own branch/PR | Selection via the shared bug selector |
-| `/fix-single-bug <ref> [--mark-done-on-merge]` | Fix a single bug on its own branch off `upstream/main` | Used by fully-fix-bugs orchestrator |
+| `/fix-single-bug <ref> [<base-branch>] [--mark-done-on-merge]` | Fix a single bug on its own branch off `upstream/main`, or a given base when stacked | Used by fully-fix-bugs orchestrator |
 | `/parallel-fix-bugs [N] [filter flags] [--worktrees] [--yes]` | Fix all open bugs in parallel | N = 1 runs worktree mode; N > 1 (default 3) runs up to N bugs at once, each in its own devcontainer with its own Supabase stack, through `scripts/devcontainer/orchestrate_bugs.py`; `--worktrees` keeps N > 1 on worktree slots. Each bug runs `fix-and-remediate-bug` |
 | `/fix-and-remediate-bug <ref>` | Fix a single bug with TDD + PR remediation | Composite skill used by parallel-fix-bugs |
 | `/fix-build-failure pr-<number>` | Fix a failing check on a PR branch | The `checks` or `integration` GitHub Actions run, or a local reproduction when the PR has no runs |

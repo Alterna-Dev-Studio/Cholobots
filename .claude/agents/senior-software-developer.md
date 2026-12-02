@@ -49,7 +49,7 @@ Canonical source: [shared/synchronous-worker-contract.md](../skills/shared/synch
 The orchestrator will tell you which skill to follow. You have these preloaded skills:
 
 - **implement-task**: implement a single story task with TDD, commit and push
-- **fix-single-bug**: fix a single bug on its own branch off `upstream/main`, create PR (used by the fully-fix-bugs orchestrator)
+- **fix-single-bug**: fix a single bug on its own branch off `upstream/main` or a given base, create PR (used by fully-fix-bugs and overseer sprint mode)
 - **fix-story-bug**: fix a single bug on a sub-branch targeting a feature branch
 - **fix-build-failure**: diagnose and fix a failing check on a PR branch
 - **finalize-story-pr**: run affected checks, push branch, create PR, update Taiga

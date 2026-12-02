@@ -117,25 +117,23 @@ Scoped to epic mode: an epic story's dependency-satisfaction definition (E3) and
 `epic/<epic-ref>-integration-<ref>` branch naming below are epic mode's. Sprint mode has its own
 dependency-satisfaction definition and base-selection cases (`sprint-mode.md` **S4**), which reuses
 the two-or-more-upstream branch-naming case only when a sprint item carries an epic ref, escalates a
-multi-parent item that lacks one and a bug with exactly one satisfied-but-unmerged upstream, and
-otherwise follows this section unchanged — including a sprint story's single-upstream stacking
-case below.
+multi-parent item that lacks one, and otherwise follows this section unchanged — including the
+single-upstream stacking case below, which covers a sprint bug as well as a sprint story.
 
 The conductor **never creates a branch** — `SKILL.md`'s tool grant has no `Bash(git *)` in any form
 and forbids mutating commands; it only *names* branches. This stacking mechanism applies to a
-worker skill that accepts a base-branch argument — among the leaf skills that is
-`implement-story`, whose grammar is `<story-ref> [base-branch]` — a single positional argument,
-never a repeatable flag. `fix-single-bug` takes no base-branch argument at all, so a sprint bug
-with an unmerged upstream is escalated instead of routed through this section — see
-`sprint-mode.md` **S4**'s bug override. Every branch lives on `upstream` (`MrsBohemian/Cholobots`),
+worker skill that accepts a base-branch argument — among the leaf skills those are
+`implement-story` (`<story-ref> [base-branch]`) and `fix-single-bug`
+(`<bug-ref> [<base-branch>] [--mark-done-on-merge]`), each taking a single positional base, never a
+repeatable flag. Every branch lives on `upstream` (`MrsBohemian/Cholobots`),
 so a stacked PR's base is always a branch in the same repo:
 
 - All of an item's upstream dependencies are `external-complete`/`complete` (satisfied per the
-  mode's E3 parameters) **and merged** — omit the second argument entirely: `implement-story <ref>`
+  mode's E3 parameters) **and merged** — omit the base: `implement-story <ref>` / `fix-single-bug <ref>`
   (the worker bases on `upstream/main` itself).
 - Exactly one upstream dependency is satisfied but its PR is not yet merged — pass that item's
   recorded `featureBranch` as the positional base: `implement-story <ref> <that item's
-  featureBranch>`.
+  featureBranch>` / `fix-single-bug <ref> <that item's featureBranch>`.
 - Two or more upstream dependencies are satisfied but unmerged — name the integration branch
   `epic/<epic-ref>-integration-<story-ref>` (the `scripts/lib/integration_branch.py` convention
   shared with `implement-epic` and `merge_train.py`) and put this prose in the spawn prompt:
@@ -219,4 +217,5 @@ through `senior-software-developer`. The mode fragment supplies which worker ski
 `implement-story` for a story, `fix-single-bug` for a sprint bug (`sprint-mode.md` **S4**) — e.g.
 for a story: `"Follow the implement-story skill with arguments '<ref>[ <base>]'. End your final
 message with exactly one sentinel line: COMPLETE, NEEDS_CLARIFICATION: <question>, or BLOCKED:
-<reason>."` (see `SKILL.md`, **Delegation idiom**).
+<reason>."`, and for a sprint bug: `"Follow the fix-single-bug skill with arguments '<ref>[ <base>]'.
+End your final message with exactly one sentinel line: COMPLETE, NEEDS_CLARIFICATION: <question>, or BLOCKED: <reason>."` (the same sentinel sentence as for a story; see `SKILL.md`, **Delegation idiom**).
