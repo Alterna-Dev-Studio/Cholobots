@@ -4,6 +4,8 @@
 # The workflow and its job are both named "integration": branch protection requires the
 # job name as a context, and scripts/monitor-pr-stability.sh matches those contexts
 # against workflow-run names. Rename one and you must rename the other.
+# Runs on draft PRs too (story #345): the pipeline opens drafts at branch creation; concurrency collapses
+# bursts of pushes, and a job-level draft skip would report the required context as skipped (passing).
 # The Supabase CLI version must match SUPABASE_CLI_VERSION in the Makefile
 # (tests/scripts/test-ci-workflows.sh checks it).
 name: integration

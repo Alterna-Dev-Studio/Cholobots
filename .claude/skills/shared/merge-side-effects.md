@@ -37,11 +37,11 @@ For a bug, the analyze-bug plan records `**Closes on merge:** eligible | not eli
 |---|---|---|
 | `analyze-story` | Tags `close-tasks-on-merge` and `mark-done-on-merge` | Per the deciding rule, single-PR stories only |
 | `analyze-bug` | None | Records `Closes on merge` eligibility for the fix skills |
-| `finalize-story-pr`, `implement-story` | PR labels, and removes stale tags | At `gh pr create`, re-applying the deciding rule to the story as implemented |
+| `finalize-story-pr`, `implement-story` | PR labels, and removes stale tags | When finalize marks the PR ready (`gh pr edit --add-label` just before `gh pr ready`), re-applying the deciding rule to the story as implemented |
 | `implement-task` | Removes both tags | When it reports a task `GATED:` (a gated task means neither signal holds) |
 | `fully-implement-story` | None | Treats a `GATED:` task report as finished, then finalizes |
-| `fix-single-bug` | Label `mark-done-on-merge` | Only with its `--mark-done-on-merge` argument **and** an eligible plan |
-| `fix-and-remediate-bug` | Label `mark-done-on-merge` | Eligible plan (it runs only under the unattended `parallel-fix-bugs`) |
+| `fix-single-bug` | Label `mark-done-on-merge` | At draft creation, only with its `--mark-done-on-merge` argument **and** an eligible plan |
+| `fix-and-remediate-bug` | Label `mark-done-on-merge` | At draft creation, eligible plan (it runs only under the unattended `parallel-fix-bugs`) |
 | `fix-story-bug` | None | Its sub-PR targets a feature branch; the bug is verified via `Ready for test` |
 | `fully-fix-bugs` | None itself | Invokes `fix-single-bug` with `--mark-done-on-merge` |
 | `overseer` | None itself | Its story workers apply the deciding rule; its bug spawns pass no flag, so overseer bug PRs never carry `mark-done-on-merge` |
@@ -54,7 +54,7 @@ When implementation finds post-merge validation the plan did not foresee, drop `
 ## Commands
 
 - Labels must exist on the upstream repo first, and neither exists yet. Create each once: `env -u GH_TOKEN gh label create <name> --repo MrsBohemian/Cholobots`.
-- Add labels at creation: `env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots ... --label close-tasks-on-merge --label mark-done-on-merge` (one `--label` per signal that applies).
+- Add labels at creation (bug flows add theirs when the draft is opened, see [`early-draft-pr.md`](early-draft-pr.md)): `env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots ... --label close-tasks-on-merge --label mark-done-on-merge` (one `--label` per signal that applies).
 - Change them on an open PR: `env -u GH_TOKEN gh pr edit <n> --repo MrsBohemian/Cholobots --add-label <name>` / `--remove-label <name>`.
 - Remove a tag: re-fetch the story (`get_story(project=39, ref=<ref>)`), then `update_story(project=39, ref=<ref>, tags=<current tags without the name>)`. Taiga replaces the whole list, so always send every tag you are keeping.
 - Add a tag: the same call with the name appended to the current tags.

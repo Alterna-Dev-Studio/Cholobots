@@ -47,7 +47,7 @@ The same trap applies to every other way of leaving work in flight: never resume
 1. Write `phase = "escalated"`, `escalated = true` and `escalationReason = <reason>` to the state file (its own Bash/Write call).
 2. `update_story(project=39, ref=<ref>, status="Blocked", tags=[<current tags...>, "escalation-needed"])` (re-read the tags first; Taiga replaces the whole list).
 3. `assign_item(project=39, ref=<ref>, username="Jon Roberts", entity_type="story")`.
-4. `add_comment(project=39, ref=<ref>, text="Escalated by fully-implement-story: <reason>", entity_type="story")`, and if a PR exists, `env -u GH_TOKEN gh pr comment <prNumber> --repo MrsBohemian/Cholobots --body "Escalating to @bigjonroberts: <reason>"`.
+4. `add_comment(project=39, ref=<ref>, text="Escalated by fully-implement-story: <reason>", entity_type="story")`, and if `prNumber` or `draftPrNumber` is set, `env -u GH_TOKEN gh pr comment <that number> --repo MrsBohemian/Cholobots --body "Escalating to @bigjonroberts: <reason>. Partial work is on this PR."` (never close a draft or delete its branch; see section 4 of [`../shared/early-draft-pr.md`](../shared/early-draft-pr.md)).
 5. Stop the worktree's Supabase stack (`scripts/supabase-local.sh stop <wt>`, its own Bash call; failure is a `STACK_WARN`), keep the worktree for inspection and **STOP**.
 
 Decision rules when things go wrong:
@@ -92,12 +92,12 @@ If either fails, `escalate("no GitHub push access: <which check failed and its f
 1. Recover the state. If `/tmp/fully-implement-<ref>.json` exists, read it and do not overwrite it. If it does not (the machine was restarted; the worktree or branch survived), rebuild it from git and Taiga:
    - `git fetch upstream`, then `featureBranch`: `git branch -a --format='%(refname:short)' | grep -E '^(upstream/)?feature/<ref>-'`, dropping a leading `upstream/`. The anchored match matters for the reasons given in 1c.
    - `worktreePath`: the path `git worktree list --porcelain` shows for `featureBranch`, or null.
-   - Look up any existing PR once: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <featureBranch> --state all --json number,baseRefName --jq '.[0]'` (null if none).
+   - Look up any existing PR once: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <featureBranch> --state all --json number,baseRefName,isDraft,state --jq '.[0] // empty'` (null if none).
    - `baseBranch`: the PR's `baseRefName` if a PR was found (it survives a relaunch that passes only `<ref>`); otherwise `<base-branch>` from Step 0.
-   - `prNumber`: the PR's `number`, or null.
+   - `prNumber`: the PR's `number` when it is `OPEN` and not a draft (or merged or closed), else null. `draftPrNumber`: the PR's `number` when it is an `OPEN` draft, else null.
    - `tasksCompleted` / `tasksTotal`: from `scripts/taiga-story.sh <ref> 39 --with-tasks`; tasks with `status == 62` (`Closed`) are done. Open tasks whose description has a `## Gate` section (`get_task(project=39, ref=<task-ref>)`) also count as done (see [`../shared/merge-side-effects.md`](../shared/merge-side-effects.md)).
-   - `phase`: `"monitoring"` if a PR exists and is open, else `"implementing"`.
-   - Write the block from 1d with those values.
+   - `phase`: `"monitoring"` only for an `OPEN`, non-draft PR; an open draft (or no PR) is `"implementing"`, since the story is not yet finalized.
+   - Write the block from 1d with those values. A resumed run with no PR at all falls through to 1c.6, which opens the draft.
 2. Skip 1a's status validation (the story is no longer `Ready`); just fetch the story and its tasks for context.
 3. In 1c, reuse `worktreePath` if it exists; otherwise add a worktree for `featureBranch` **without pulling** (its latest commits may be unpushed). If the branch does not exist at all, nothing was done before the interruption: fall through to a normal Step 1 from 1a (treating `In progress` as valid).
 4. Skip 1d (already handled) and 1e (the story is already `In progress`).
@@ -121,10 +121,11 @@ No lookups needed: status names, the assignee name `"Jon Roberts"` and tags come
 3. Branch exists locally: `git worktree add <wt> <branch-name>`, then `git -C <wt> pull --ff-only upstream <branch-name>` if it is on upstream. Only on upstream: `git worktree add --track -b <branch-name> <wt> upstream/<branch-name>`.
 4. No branch: `git fetch upstream +<base-branch>:refs/remotes/upstream/<base-branch> && git worktree add -b feature/<ref>-<slug> <wt> upstream/<base-branch>` (slug from the story subject, lowercase, hyphens, 3 to 4 words). The explicit refspec creates `upstream/<base-branch>` even for a stacked predecessor branch.
 5. Start the worktree's Supabase stack (its own Bash call): `scripts/supabase-local.sh start <wt> >/dev/null`. A base without `supabase/config.toml` exits 0 with a note. Non-zero is a `STACK_WARN` only.
+6. **Open or resume the draft PR** (new branch, or a branch on `upstream` without an open PR) by following **Open or resume the draft** in [`../shared/early-draft-pr.md`](../shared/early-draft-pr.md), run in `<wt>`: ref `<ref>`, prefix `feature`, base `<base-branch>`, title `#<ref>: <story subject>` (the claim prefix `taiga_closing_refs.py` reads, the same title `finalize-story-pr` uses), no labels. Record the number as `draftPrNumber` in 1d's state. A push or `gh pr create` failure is `escalate("cannot push or open draft PR: <first line of stderr>")`, before any task agent is spawned. A branch that already has an open PR needs no new one: record its number as `draftPrNumber` if it is a draft, else as `prNumber`. `CHOLOBOTS_DEVCONTAINER=1` changes nothing here: the draft is opened from the container's clone, which is what lets the container teardown find nothing unpushed.
 
 ### 1d. Initialize state file
 
-Skip on a resume. Write the initial state to `/tmp/fully-implement-<ref>.json`:
+Skip on a resume (1c.6 still records `draftPrNumber` into the rebuilt state). Write the initial state to `/tmp/fully-implement-<ref>.json`:
 
 ```json
 {
@@ -132,6 +133,7 @@ Skip on a resume. Write the initial state to `/tmp/fully-implement-<ref>.json`:
   "storyId": <story id from taiga-story.sh>,
   "phase": "implementing",
   "prNumber": null,
+  "draftPrNumber": null,
   "prCreatedAt": null,
   "featureBranch": "<branch-name>",
   "baseBranch": "<base-branch>",
@@ -173,8 +175,8 @@ Update state file: `testReviewComplete = true`.
 ## Step 3: Finalize PR
 
 1. **Spawn a fresh `senior-software-developer` agent** (`run_in_background: false`) with the prompt: `"Work only in <wt>. Finalize the PR for story #<ref> on branch <branch-name>. Follow the finalize-story-pr skill instructions with arguments '<ref> <branch-name> <base-branch>'. Never cd to the main checkout, check out another branch, run git reset --hard or git stash."`
-2. **When the agent returns**, get the PR number from GitHub rather than the report: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <branch-name> --state open --json number --jq '.[0].number'`. None → `escalate("finalize-story-pr created no PR")`.
-3. Update state file: `phase = "monitoring"`, `prNumber = <number>`, `prCreatedAt = <now>`.
+2. **When the agent returns**, read the PR from GitHub rather than the report: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <branch-name> --state open --json number,isDraft --jq '.[0] // empty'`. None → `escalate("finalize-story-pr created no PR")`. `isDraft` true → `escalate("finalize-story-pr left PR #<n> in draft")`.
+3. Update state file: `phase = "monitoring"`, `prNumber = <number>` (equal to `draftPrNumber` when the draft was marked ready), `prCreatedAt = <now>`.
 
 ## Step 3b: Rebase check
 
@@ -224,7 +226,7 @@ It drives `python3 scripts/remediate_pr.py` (stability monitoring, failure count
 
    b. **Spawn `senior-software-developer`** (`run_in_background: false`): `"Work only in <bug-wt>. Fix bug #<bug-ref> on feature branch <featureBranch>. Follow the fix-story-bug skill instructions with arguments '<bug-ref> <featureBranch>'. Never cd to the main checkout, check out another branch, run git reset --hard or git stash."`
 
-   c. When it returns, find the sub-PR on GitHub: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --base <featureBranch> --search "<bug-ref>" --json number,headRefName`. None → `escalate("fix-story-bug created no sub-PR for #<bug-ref>")`.
+   c. When it returns, find the sub-PR on GitHub: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --base <featureBranch> --search "<bug-ref>" --json number,headRefName,isDraft`. None → `escalate("fix-story-bug created no sub-PR for #<bug-ref>")`. `isDraft` true (fix-story-bug failed before marking it ready) → `escalate("sub-PR #<n> for bug #<bug-ref> is still a draft")`; never remediate or merge a draft.
 
    d. Update the bug in the state file: `status = "sub-pr-monitoring"`, `subPrNumber`, `subBranch = <headRefName>`, `worktreePath = <bug-wt>`.
 
@@ -279,7 +281,7 @@ It drives `python3 scripts/remediate_pr.py` (stability monitoring, failure count
 
 The resume check at the top of Step 1 decides whether this run resumes and recovers the state. It then jumps to the step for `phase`:
   - `"implementing"` → Step 2 (or Step 2b if all tasks are done but `testReviewComplete` is false)
-  - `"monitoring"` → Step 3b (rebase check), then Step 4
+  - `"monitoring"` → Step 3b (rebase check), then Step 4 (the PR is ready, never a draft)
   - `"testing"` → Step 5
   - `"fixing"` → Step 6
   - `"post-fix-monitoring"` → Step 7 (which runs Step 3b first)

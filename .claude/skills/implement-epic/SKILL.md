@@ -463,7 +463,7 @@ uses it automatically. Never use another checkout's stack.
 Branch <branch> is ALREADY created and checked out there, cut from upstream/<base branch>.
 In /fully-implement-story this is the "branch exists" case, but SKIP any `git pull`: the
 branch has no upstream tracking yet, so a pull fails with "no tracking information".
-Push it with `git push -u upstream <branch>`. Do not create a second branch.
+`/fully-implement-story` pushes it and opens its draft PR in Step 1c. Do not create a second branch.
 
 Follow the /fully-implement-story skill with arguments '<ref> <base branch>'. It owns the
 entire per-story workflow: the task loop, the commits, the local checks, the push, the PR
@@ -484,12 +484,18 @@ that file. "Valid `prNumber`" means a positive integer:
 
 | `phase` | valid `prNumber`? | status / outcome | event |
 |---|---|---|---|
-| `complete` | yes | `complete` / `complete` | `COMPLETED:<ref>:complete:<pr>` |
+| `complete` | yes, PR is ready | `complete` / `complete` | `COMPLETED:<ref>:complete:<pr>` |
+| `complete` | yes, PR is still a draft | `escalated`, reason `PR #<n> is still a draft` | `COMPLETED:<ref>:escalated:<pr>` |
 | `complete` | no | `error` / `no_pr_created` | `FAILED:<ref>:no_pr_created` |
 | `escalated` | -- | `escalated` / `escalated` | `COMPLETED:<ref>:escalated:<pr>` |
-| a handoff phase (`monitoring`) | yes | `complete` / `handed_off` (a **success**) | `COMPLETED:<ref>:handed_off:<pr>` |
+| a handoff phase (`monitoring`) | yes, PR is ready | `complete` / `handed_off` (a **success**) | `COMPLETED:<ref>:handed_off:<pr>` |
+| a handoff phase (`monitoring`) | yes, PR is still a draft | `escalated`, reason `PR #<n> is still a draft` | `COMPLETED:<ref>:escalated:<pr>` |
 | anything else | yes | `escalated`, reason `non-terminal phase: <phase>` | `COMPLETED:<ref>:escalated:<pr>` |
 | anything else, or file missing/unreadable | no | `error` / `agent_incomplete` | `FAILED:<ref>:agent_incomplete` |
+
+Check a valid `prNumber` before trusting it: `gh pr view <n> --repo MrsBohemian/Cholobots --json isDraft -q .isDraft` printing `true` means the PR is still a draft, so the story is not reviewable and must not unblock dependents. A failed lookup keeps the row's `complete` or `handed_off` result.
+
+A story that ended `error`, or PR-less `escalated`, may own a draft PR (`draftPrNumber` in its state file); the re-queued run resumes that draft and never opens a second one.
 
 A `complete` phase with no valid PR means the agent exited claiming success without ever opening a
 reviewable PR — treat it as an error rather than letting it unblock dependents unreviewed.
@@ -521,6 +527,9 @@ base. Branch names are never derived from a ref.
    `PUSH_ACCESS_FAIL:<reason>` line; no further story was launched, running ones were collected,
    and the state file stays `running`, so re-invoking with a working token resumes. The check runs
    only before a launch (a resume with nothing to launch needs no token); `--dry-run` skips it.
+   A story whose state file says `complete` (or a handoff phase) but whose PR is still a draft is
+   escalated by the orchestrator (`COMPLETED:<ref>:escalated:<pr>`, reason `PR #<n> is still a
+   draft`), so its dependents are skipped, as in worktree mode (Step 4d).
 3. Start monitoring with `/loop` and note the **job ID** it returns:
    ```
    /loop 5m Check orchestrator status: tail -5 /tmp/epic-<epic-ref>/orchestrator.log; wc -c /tmp/epic-<epic-ref>/story-*.log 2>/dev/null; if ps -p <PID> > /dev/null 2>&1; then echo "orchestrator alive"; elif grep -m1 '^PUSH_ACCESS_FAIL:' /tmp/epic-<epic-ref>/orchestrator.log; then echo "CREDENTIAL ERROR: proceed to Step 5"; else PHASE=$(python3 -c "import json; print(json.load(open('/tmp/implement-epic-<epic-ref>.json')).get('phase','unknown'))" 2>/dev/null); echo "orchestrator DEAD, phase: $PHASE"; [ "$PHASE" != "running" ] && echo "TERMINAL: proceed to Step 5"; fi
@@ -607,6 +616,7 @@ to run `scripts/supabase-local.sh prune`. The scratch `integration-<ref>` worktr
 - `LAUNCH_FAIL:<ref>:<reason>` → The container or clone could not be prepared (`no GitHub push access inside the container` when `launch.sh --require-push-access` found gh or git unable to push)
 - `PUSH_ACCESS_FAIL:<reason>` → The container token cannot push (missing, rejected, or read-only); nothing more is launched and the run exits 3 with the state file still `running`
 - `SLOT_FILLED:<active>:<queued>` → A freed slot took the next ready story
+- `DRAFT_PR:<ref>:<n>` → Emitted right after the `COMPLETED` line of an `escalated` story whose state file carried `draftPrNumber: <n>` (an escalation before `gh pr ready`); stored as `draftPrNumber` in the epic state file, separate from `prNumber`, so the partial-work draft is reported but never counted as a reviewable PR
 - `COMPLETED:<ref>:<outcome>:<pr>` → Story finished; `<outcome>` is `complete`, `handed_off` (a success) or `escalated`; `teardown_failed` (a resume could not remove the story's container, so it is a terminal error, not requeued; its dependents are skipped). A story that finished but whose container could not be removed keeps its outcome and gets `teardownFailed: true` in the state file
 - `FAILED:<ref>:<reason>` → Error outcome (`no_pr_created`, `agent_incomplete`)
 - `SKIPPED:<ref>:dependency_failed:<failed_ref>` → Skipped because a dependency did not succeed

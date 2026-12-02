@@ -107,6 +107,7 @@ Write the initial state to `/tmp/fully-fix-bugs.json`:
       "status": "pending",
       "branch": null,
       "prNumber": null,
+      "draftPrNumber": null,
       "buildFailureCount": 0,
       "escalationReason": null,
       "worktreePath": null
@@ -161,16 +162,19 @@ Process bugs sequentially starting from `currentBugIndex`. For each bug:
 
 5. **Extract the PR number from the agent's report**, then verify it exists on the upstream repo:
    ```bash
-   env -u GH_TOKEN gh pr view <number> --repo MrsBohemian/Cholobots --json headRefName,state -q '.headRefName + " " + .state'
+   env -u GH_TOKEN gh pr view <number> --repo MrsBohemian/Cholobots --json headRefName,state,isDraft -q '.headRefName + " " + .state + " draft=" + (.isDraft|tostring)'
    ```
+   A PR with `draft=true` is not a valid PR: `fix-single-bug` marks its PR ready as its last step, so a draft means it did not finish.
+
    If the report names no PR, look for one from the worktree's branch:
    ```bash
    BR=$(git -C "$WT" branch --show-current)
-   env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --state open --json number,headRefName -q ".[] | select(.headRefName==\"$BR\") | .number"
+   env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --state open --json number,headRefName,isDraft -q ".[] | select(.headRefName==\"$BR\") | \"\(.number) draft=\(.isDraft)\""
    ```
 
 6. **Update state file:**
-   - If a valid PR was found: set `status = "pr-created"`, `prNumber = <number>`, `branch = <headRefName>`
+   - If the only PR found is a draft: set `status = "escalated"`, `draftPrNumber = <n>` (leave `prNumber` null: it means a reviewable PR), `escalationReason = "fix-single-bug left PR #<n> in draft"`, proceed to Step 5
+   - If a valid (non-draft) PR was found: set `status = "pr-created"`, `prNumber = <number>`, `branch = <headRefName>`
    - If no PR was created (agent failed or returned `NO_PR`): set `status = "escalated"`, `escalationReason = "agent failed to fix"`, proceed to Step 5
 
 7. Proceed to Step 3b.
@@ -261,7 +265,7 @@ Based on the current bug's `status`:
 
 1. Re-read the issue, then `update_issue(project=39, ref=<ref>, status="Blocked", tags=[<existing_tags...>, "escalation-needed"])` (`tags` replaces the whole list).
 2. Assign the issue to Jon: `assign_item(project=39, ref=<ref>, username="Jon Roberts", entity_type="issue")`
-3. Post a comment on the PR (if one exists): `env -u GH_TOKEN gh pr comment <prNumber> --repo MrsBohemian/Cholobots --body "Escalating to @bigjonroberts: <escalationReason>. Manual intervention needed."`
+3. Post a comment on the PR (if one exists): the PR is `prNumber` when set, else `draftPrNumber` (an escalation before `gh pr ready` leaves only the draft). `env -u GH_TOKEN gh pr comment <number> --repo MrsBohemian/Cholobots --body "Escalating to @bigjonroberts: <escalationReason>. Manual intervention needed."`
 
 ### In both cases:
 

@@ -44,13 +44,12 @@ Parse arguments from `$ARGUMENTS`:
 **Worktree.** The spawn prompt names the worktree (`Work only in <worktree>`); call it `<wt>` and prefix every command with `cd <wt> &&` or use `git -C <wt>`. Never `cd` to the main checkout, check out another branch, `git reset --hard` or `git stash`. A manual run without a named worktree uses `git rev-parse --show-toplevel`.
 
 1. Verify the branch: `git -C <wt> branch --show-current` must print `<branch-name>`. If not, report `BLOCKED: worktree <wt> is on <other-branch>` and stop (do not switch it).
-2. Verify there are commits ahead of the PR's base:
+2. Verify the branch changes something relative to the PR's base. Commits ahead are no longer evidence of work, because the empty start commit is always there:
    ```bash
    git -C <wt> fetch -q upstream +<base-branch>:refs/remotes/upstream/<base-branch>
-   git -C <wt> log upstream/<base-branch>..<branch-name> --oneline
    ```
    Measure against `upstream/<base-branch>`, never a local branch, which is routinely behind. The explicit refspec creates the `upstream/<base-branch>` ref even for a stacked predecessor branch.
-   - If there are no commits, report "No changes to push" and stop.
+   Then `git -C <wt> diff --quiet upstream/<base-branch>...<branch-name>`: exit 0 means no changes, so report "No changes to push" and stop.
 
 ## Step 1b: Test quality review
 
@@ -73,7 +72,7 @@ Run each as a foreground Bash call with `timeout: 600000`, wrapped in `timeout 5
 
 ## Step 3: Push and create PR
 
-1. Push the branch: `git -C <wt> push -u upstream <branch-name>`.
+1. Push the branch (a safety net; the task loop already pushed each commit): `git -C <wt> push -u upstream <branch-name>`. Then look for the draft the orchestration skill opened: `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --head <branch-name> --state open --json number,isDraft --jq '.[0] // empty'`. Call a hit `<existing-pr>`; no output means none ([`../shared/early-draft-pr.md`](../shared/early-draft-pr.md)).
 2. Fetch the story: `get_story(project=39, ref=<story-ref>)` for subject, description and tags.
 3. Extract story context from the description for the PR body:
    a. **Overview**: the text between `### Overview` and the next `###` heading (2 to 3 sentences). If absent, the first paragraph after a `---` separator; if neither exists, the story subject.
@@ -85,11 +84,13 @@ Run each as a foreground Bash call with `timeout: 600000`, wrapped in `timeout 5
    a. Re-fetch the tasks: `scripts/taiga-story.sh <story-ref> 39 --with-tasks`. A task still open stays open after merge when it has a `## Gate` section (`get_task(project=39, ref=<task-ref>)`), the plan's `### Merge Side Effects` section lists it, or an implementer reported it `GATED:`.
    b. `close-tasks-on-merge` applies iff no task stays open after merge. `mark-done-on-merge` applies iff `close-tasks-on-merge` applies **and** the plan says `Post-merge validation: none` **and** implementation found none the plan missed (a command-handler change verified only by manual steps that have not been run in the test Discord server is post-merge validation). A plan without that section gets no `mark-done-on-merge`.
    c. If the story carries a `close-tasks-on-merge` or `mark-done-on-merge` tag that no longer applies, remove it: `update_story(project=39, ref=<story-ref>, tags=<full current list minus that tag>)`. A stale tag would fire at merge on its own.
-5. Write the PR body to `/tmp/pr-body-<story-ref>.md` and create the PR:
-   ```bash
-   env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --base <base-branch> --head <branch-name> \
-     --title "#<story-ref>: <story subject>" --body-file /tmp/pr-body-<story-ref>.md
-   ```
+5. Write the PR body to `/tmp/pr-body-<story-ref>.md`, then finish the PR:
+   - **`<existing-pr>` found:** never open a second PR. `env -u GH_TOKEN gh pr edit <n> --repo MrsBohemian/Cholobots --body-file /tmp/pr-body-<story-ref>.md`; set `--title "#<story-ref>: <story subject>"` only if the current title differs; apply the step 6 labels; then, when `isDraft` is true, `env -u GH_TOKEN gh pr ready <n> --repo MrsBohemian/Cholobots` and confirm `env -u GH_TOKEN gh pr view <n> --repo MrsBohemian/Cholobots --json isDraft -q .isDraft` prints `false` (mark-ready procedure, section 3 of `early-draft-pr.md`).
+   - **None found:** create it non-draft, the fallback in section 6 of `early-draft-pr.md`:
+     ```bash
+     env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --base <base-branch> --head <branch-name> \
+       --title "#<story-ref>: <story subject>" --body-file /tmp/pr-body-<story-ref>.md
+     ```
    Body template:
    ```markdown
    ## Story Context
@@ -126,14 +127,14 @@ Run each as a foreground Bash call with `timeout: 600000`, wrapped in `timeout 5
 
    🤖 Generated with [Claude Code](https://claude.com/claude-code)
    ```
-   Take the PR number from the URL `gh pr create` prints.
-6. Apply the merge-side-effect labels decided in step 4, one call per label:
+   Take the PR number from `<existing-pr>`, or from the URL `gh pr create` prints.
+6. Apply the merge-side-effect labels decided in step 4 (before `gh pr ready` when the draft is being readied), one call per label:
    ```bash
    env -u GH_TOKEN gh pr edit <pr-number> --repo MrsBohemian/Cholobots --add-label close-tasks-on-merge
    ```
    If a call fails because the label does not exist, create it once (`env -u GH_TOKEN gh label create <name> --repo MrsBohemian/Cholobots`) and retry. If it still fails, fall back to the same-named Taiga tag: re-fetch the story and `update_story(project=39, ref=<story-ref>, tags=[<current tags...>, "<name>"])`. Either signal is enough at merge. Record which route each signal took.
 7. Comment the PR link on the story: `add_comment(project=39, ref=<story-ref>, text="PR: https://github.com/MrsBohemian/Cholobots/pull/<pr-number>", entity_type="story")`.
-8. Run the Codex review on the new PR following `.claude/skills/shared/codex-review.md` (pass 1). A review failure is reported, not fatal; continue.
+8. Run the Codex review on the now-ready PR (never on a draft) following `.claude/skills/shared/codex-review.md` (pass 1). A review failure is reported, not fatal; continue.
 
 ## Step 4: Update Taiga
 
@@ -145,7 +146,7 @@ Run each as a foreground Bash call with `timeout: 600000`, wrapped in `timeout 5
 ## Step 5: Report
 
 Return:
-- PR number and URL
+- PR number and URL, and whether the PR was a readied draft or newly created
 - The base branch the PR targets
 - Check results (compile, unit tests or "#34", lint or "#33", script tests if run) and the PR's `checks`/`integration` state at creation (usually pending)
 - Codex review result (the `REVIEW_POSTED`/`REVIEW_SKIPPED`/`REVIEW_PENDING` line)

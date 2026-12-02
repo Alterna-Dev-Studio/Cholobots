@@ -508,8 +508,8 @@ def _epic_json(description):
     )
 
 
-def _open_prs_payload(entries):
-    """Build a `gh pr list --json number,title,headRefName,body` payload."""
+def _open_prs_payload(entries, drafts=()):
+    """Build a `gh pr list --json number,title,headRefName,body,isDraft` payload."""
     return json.dumps(
         [
             {
@@ -517,6 +517,7 @@ def _open_prs_payload(entries):
                 "title": title,
                 "headRefName": branch,
                 "body": body,
+                "isDraft": number in drafts,
             }
             for number, title, branch, body in entries
         ]
@@ -3648,6 +3649,69 @@ class TestExplicitTrainLookupFailure:
     def test_unparseable_lookup_exits_with_error(self, monkeypatch):
         code, _ = self._run_main(monkeypatch, [("gh pr view", (0, "<html>", ""))], ["41"])
         assert code == EXIT_ERROR
+
+
+class TestDraftPrsRefused:
+    """A draft PR is work in progress or escalated; the train must not queue it."""
+
+    def _view(self, number, branch, is_draft):
+        return json.dumps({"number": number, "title": f"t #{number}", "headRefName": branch,
+                           "baseRefName": "main", "state": "OPEN", "url": "u", "body": "",
+                           "isDraft": is_draft})
+
+    def test_explicit_mode_refuses_draft(self, monkeypatch, capsys):
+        import merge_train
+        fake_cmd, calls = _fake_run_cmd([
+            ("pr view 41", (0, self._view(41, "feature/a-41", False), "")),
+            ("pr view 42", (0, self._view(42, "feature/b-42", True), "")),
+        ])
+        monkeypatch.setattr("merge_train.run_cmd", fake_cmd)
+        monkeypatch.setattr(sys, "argv", ["merge_train.py", "41", "42"])
+        with pytest.raises(SystemExit) as exc:
+            merge_train.main()
+        assert exc.value.code == EXIT_ERROR
+        out = capsys.readouterr()
+        assert "#42" in out.out + out.err
+        assert "#41" not in (out.out + out.err)
+        assert all("isDraft" in c for c in calls)
+        assert not any(c.startswith("git ") for c in calls)
+
+    def test_explicit_mode_without_drafts_proceeds(self, monkeypatch):
+        import merge_train
+        fake_cmd, _ = _fake_run_cmd([
+            ("pr view 41", (0, self._view(41, "feature/a-41", False), "")),
+        ])
+        monkeypatch.setattr("merge_train.run_cmd", fake_cmd)
+        monkeypatch.setattr(sys, "argv", ["merge_train.py", "41", "--dry-run"])
+        with pytest.raises(SystemExit) as exc:
+            merge_train.main()
+        assert exc.value.code == EXIT_OK
+
+    def test_epic_mode_refuses_draft(self, monkeypatch):
+        fake_cmd, calls = _fake_run_cmd([
+            ("scripts/taiga-story.sh", (0, _epic_json(EPIC_DIAGRAM_DESCRIPTION), "")),
+            ("gh pr list", (0, _open_prs_payload([
+                (22, "feat: child (#200)", "feature/child-200", ""),
+                (11, "feat: root (#100)", "feature/root-100", ""),
+            ], drafts={22}), "")),
+        ])
+        monkeypatch.setattr("merge_train.run_cmd", fake_cmd)
+        with pytest.raises(RuntimeError) as exc:
+            discover_epic_prs(2752)
+        message = str(exc.value)
+        assert "#200" in message and "#22" in message and "draft" in message
+        assert "isDraft" in calls[1]
+
+    def test_epic_mode_ignores_unmatched_draft(self, monkeypatch):
+        fake_cmd, _ = _fake_run_cmd([
+            ("scripts/taiga-story.sh", (0, _epic_json(EPIC_DIAGRAM_DESCRIPTION), "")),
+            ("gh pr list", (0, _open_prs_payload([
+                (11, "feat: root (#100)", "feature/root-100", ""),
+                (99, "chore: unrelated", "chore/unrelated", ""),
+            ], drafts={99}), "")),
+        ])
+        monkeypatch.setattr("merge_train.run_cmd", fake_cmd)
+        assert [pr["number"] for pr in discover_epic_prs(2752)] == [11]
 
 
 class TestEpicDiscoveryTruncation:

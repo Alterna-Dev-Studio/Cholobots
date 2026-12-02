@@ -269,7 +269,7 @@ project. `scripts/supabase-local.sh` (core in `scripts/supabase_local.py`) manag
   `env -u GH_TOKEN gh ... --repo MrsBohemian/Cholobots`; scripts use `GH_REPO="${GH_REPO:-MrsBohemian/Cholobots}"`.
 - Base new branches on `upstream/main` after `git fetch upstream`. Local `main` tracks `upstream/main`.
 - Push: `git push -u upstream <branch>`; after a rebase, `git push --force-with-lease upstream <branch>`.
-- Create: `env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --base <base> --head <branch> ...`.
+- Create: `env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --draft --base <base> --head <branch> ...` right after the branch is created and pushed; then `env -u GH_TOKEN gh pr ready <n> --repo MrsBohemian/Cholobots` once the work is verified (procedure in `.claude/skills/shared/early-draft-pr.md`).
   No owner prefix on `--head` and no `--reviewer` (the token owner opens the PR).
 - Check out a PR branch: `git fetch upstream <branch>`, then work on it in a worktree.
 - Merge: `env -u GH_TOKEN gh pr merge <n> --repo MrsBohemian/Cholobots --squash` (`--merge` for stacked PRs in the merge train).

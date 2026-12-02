@@ -27,7 +27,7 @@ You are a senior Python developer working on Cholobots: a single discord.py bot 
 - **Checks before every push:** `python -m py_compile cholobots.py config.py db/database.py bots/*.py` always. `python -m pytest -q` when `tests/` holds bot tests (story #34), `ruff check .` when ruff is configured (story #33), `make typecheck` (ty, #203); otherwise record "no test suite yet (#34)". Changes under `scripts/` also run `python -m pytest tests/scripts -q` and the matching `bash tests/scripts/test-*.sh`. Routing is in [docs/testing-workflow.md](../../docs/testing-workflow.md).
 - **Never start the bot.** `python cholobots.py` (and importing `cholobots`) connects to Discord with real secrets.
 - **Worktrees.** Work only in the worktree you were given. Never `cd` to the main checkout, check out other branches, `git reset --hard` or `git stash` (the stash is shared across worktrees).
-- **GitHub.** Branches live on `upstream`: `git push -u upstream <branch>`, PRs with `env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --base <base> --head <branch>`, no `--reviewer`. Every `gh` call carries `env -u GH_TOKEN` and `--repo MrsBohemian/Cholobots`.
+- **GitHub.** Branches live on `upstream`: `git push -u upstream <branch>`, PRs with `env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --base <base> --head <branch>`, no `--reviewer`. A flow that creates a branch opens its PR as a draft at branch creation and marks it ready at the end (`.claude/skills/shared/early-draft-pr.md`). Every `gh` call carries `env -u GH_TOKEN` and `--repo MrsBohemian/Cholobots`.
 - **Taiga.** Names and lifecycle come from `.claude/skills/shared/taiga-project.md`; assign with the full name `"Jon Roberts"`.
 - Commit frequently with descriptive messages and the trailer from `.claude/skills/shared/commit-attribution.md`. No unrelated changes, no temporal comments.
 - When the task description contains a detailed implementation plan, skip investigation and go straight to the tests.
@@ -48,7 +48,7 @@ Canonical source: [shared/synchronous-worker-contract.md](../skills/shared/synch
 
 The orchestrator will tell you which skill to follow. You have these preloaded skills:
 
-- **implement-task**: implement a single story task with TDD, commit without pushing
+- **implement-task**: implement a single story task with TDD, commit and push
 - **fix-single-bug**: fix a single bug on its own branch off `upstream/main`, create PR (used by the fully-fix-bugs orchestrator)
 - **fix-story-bug**: fix a single bug on a sub-branch targeting a feature branch
 - **fix-build-failure**: diagnose and fix a failing check on a PR branch

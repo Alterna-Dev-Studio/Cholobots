@@ -207,6 +207,7 @@ class StoryRecord(TypedDict):
     completedAt: str | None
     outcome: str | None
     prNumber: Any
+    draftPrNumber: NotRequired[int | None]
     containerId: str | None
     launchAttempts: int
     transientRetries: NotRequired[int]
@@ -531,6 +532,23 @@ class StateManager:
 PROC_ROOT = "/proc"
 
 
+def pr_is_draft(pr_number, run=subprocess.run):
+    """Return True/False for the PR's draft state, or None when gh cannot say.
+
+    Same contract as remediate_pr.pr_is_draft: a lookup failure is unknown, not
+    "ready", so callers keep their current outcome instead of guessing.
+    """
+    cmd = gh_cmd("pr", "view", str(pr_number), "--json", "isDraft", "-q", ".isDraft")
+    try:
+        result = run(cmd, capture_output=True, text=True, timeout=RUN_CMD_TIMEOUT_SECONDS)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    out = (result.stdout or "").strip()
+    if result.returncode != 0 or out not in ("true", "false"):
+        return None
+    return out == "true"
+
+
 def valid_pr_number(pr):
     """Return `pr` as a string when it is a positive integer, else None.
 
@@ -587,6 +605,18 @@ def is_agent_process(pid):
     return any(os.path.basename(t) == "exec-skill.sh" for t in (result.stdout or "").split())
 
 
+def note_draft_pr(draft_out, state):
+    """Copy a state file's draftPrNumber into `draft_out` (a dict, or None to skip).
+
+    draftPrNumber is the early draft PR of a run that has not reached `gh pr ready`
+    (docs: .claude/skills/shared/early-draft-pr.md). It is kept apart from prNumber
+    so a draft is never mistaken for a reviewable PR, but determine_outcome deletes
+    the state file, so the number has to be carried out before that.
+    """
+    if draft_out is not None:
+        draft_out["draftPrNumber"] = valid_pr_number(state.get("draftPrNumber")) or "none"
+
+
 def _classify_phase(phase, pr):
     """Classify a state file phase into an outcome.
 
@@ -613,14 +643,15 @@ def _classify_phase(phase, pr):
     return None, None
 
 
-def determine_outcome(ref, log_file, container_id=None, state_dir=None):
+def determine_outcome(ref, log_file, container_id=None, state_dir=None, draft_out=None):
     """Determine the outcome of a completed story process.
 
     Returns (outcome, pr_number, escalation_reason, branch). escalation_reason
     is non-None only when a non-terminal phase was downgraded to escalated.
     branch is the story's feature branch (from the state file's
     "featureBranch" key) when available, else None — the log-scan fallback
-    never recovers it.
+    never recovers it. When `draft_out` is a dict, it receives "draftPrNumber"
+    ("none"-or-digits string) from the state file, never counted as the PR.
     """
     outcome = "error"
     pr_number = "none"
@@ -643,6 +674,7 @@ def determine_outcome(ref, log_file, container_id=None, state_dir=None):
                 phase = story_state.get("phase", "")
                 pr = story_state.get("prNumber")
                 branch = story_state.get("featureBranch")
+                note_draft_pr(draft_out, story_state)
 
                 pr_number = valid_pr_number(pr) or "none"
 
@@ -674,6 +706,7 @@ def determine_outcome(ref, log_file, container_id=None, state_dir=None):
                 phase = story_state.get("phase", "")
                 pr = story_state.get("prNumber")
                 branch = story_state.get("featureBranch")
+                note_draft_pr(draft_out, story_state)
 
                 pr_number = valid_pr_number(pr) or "none"
 
@@ -870,6 +903,27 @@ class HostRepoBaseMixin:
 
     repo_root: Path
     git_lock: threading.RLock
+
+    def _pr_is_draft(self, pr):
+        """Test seam over pr_is_draft: True, False, or None when gh cannot say."""
+        return pr_is_draft(pr)
+
+    def _downgrade_draft_pr(self, label, ref, outcome, pr):
+        """Return the outcome to record: a success whose PR is still a draft is escalated.
+
+        `label` names the item in the log ("Story"/"Bug"). Only success outcomes
+        with a PR are looked up; a lookup failure keeps the outcome.
+        """
+        if outcome not in SUCCESS_OUTCOMES or pr == "none":
+            return outcome
+        draft = self._pr_is_draft(pr)
+        if draft is None:
+            log(f"WARNING: {label} {ref}: could not read the draft state of PR #{pr}; keeping outcome {outcome}")
+            return outcome
+        if draft:
+            log(f"{label} {ref}: PR #{pr} is still a draft -- marking as escalated")
+            return "escalated"
+        return outcome
 
     def _run_git(self, *args, timeout=15):
         """Run a git command against the host repo (not a story's clone) and
@@ -1711,10 +1765,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             if self._handle_transient_exit(story):
                 continue
 
+            draft_out = {}
             outcome, pr, esc_reason, branch = determine_outcome(
                 ref, story.get("logFile"), story.get("containerId"),
-                state_dir=str(self.state_dir),
+                state_dir=str(self.state_dir), draft_out=draft_out,
             )
+            draft_pr = draft_out.get("draftPrNumber", "none")
 
             if esc_reason:
                 log(f"Story {ref} exited with non-terminal phase — marking as escalated ({esc_reason})")
@@ -1726,15 +1782,24 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 log(f"Story {ref} reported complete but created no PR — marking as error")
                 outcome = "error"
 
+            outcome_label = None
+            downgraded = self._downgrade_draft_pr("Story", ref, outcome, pr)
+            if downgraded != outcome:
+                outcome, outcome_label = downgraded, "draft_pr"
+
             if outcome != "error":
-                self._finish_story(story, outcome, pr, branch=branch)
+                self._finish_story(story, outcome, pr, outcome_label=outcome_label, branch=branch,
+                               draft_pr=draft_pr)
             elif no_pr_downgrade:
                 # Terminal error: agent exited claiming completion without creating a PR.
                 # Do not retry — mark as error and cascade-skip dependents.
-                self._finish_story(story, "error", pr, outcome_label="no_pr_created")
+                self._finish_story(story, "error", pr, outcome_label="no_pr_created", draft_pr=draft_pr)
             else:
                 # Transient error (e.g., process crashed): reset to queued for retry
-                if self._requeue_after_teardown(story, pid=None):
+                # Keep the early draft's number across the requeue: the relaunch
+                # resumes that draft, and the parent state is its only record.
+                keep = {} if draft_pr == "none" else {"draftPrNumber": self._pr_number_value(ref, draft_pr)}
+                if self._requeue_after_teardown(story, pid=None, **keep):
                     log(f"Story {ref} reset to queued")
 
         # Check launching stories
@@ -1860,7 +1925,8 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             log(f"Story {ref}: non-integer prNumber '{pr}', treating as None")
             return None
 
-    def _finish_story(self, story, outcome, pr, outcome_label=None, keep_clone=False, branch=None):
+    def _finish_story(self, story, outcome, pr, outcome_label=None, keep_clone=False, branch=None,
+                      draft_pr="none"):
         """Move a story to its terminal state: persist, tear down, emit, cascade.
 
         `outcome` is what COMPLETED reports and what decides the status (a
@@ -1868,7 +1934,9 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
         distinct label is preserved in state) and whether dependents are
         cascade-skipped. `outcome_label` is the stored outcome when it differs
         from the reported one (e.g. no_pr_created, rate_limit_exhausted).
-        `branch` is the story's feature branch, when known. The clone is kept for
+        `branch` is the story's feature branch, when known. `draft_pr` is the
+        "none"-or-digits early draft PR number, stored as draftPrNumber so an
+        escalation before `gh pr ready` still reports the partial-work PR. The clone is kept for
         the error and escalated outcomes whatever `keep_clone` says.
         """
         ref = story["ref"]
@@ -1885,6 +1953,7 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             status=status, outcome=outcome_label or outcome,
             completedAt=utcnow_iso(), prNumber=self._pr_number_value(ref, pr), pid=None,
             branch=branch, holdsPreservedWork=keep_clone,
+            draftPrNumber=self._pr_number_value(ref, draft_pr),
         )
         if not self._teardown(story["clonePath"], story.get("containerId"), keep_clone=keep_clone):
             # The work is finished (the PR exists), so the outcome stands and
@@ -1896,6 +1965,8 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             self.sm.update_story(ref, teardownFailed=True)
         self.child_procs.pop(ref, None)
         emit(f"COMPLETED:{ref}:{outcome}:{pr}")
+        if outcome == "escalated" and draft_pr != "none":
+            emit(f"DRAFT_PR:{ref}:{draft_pr}")
         if outcome in ("error", "escalated"):
             for skipped_ref in self.sm.cascade_skip(ref):
                 emit(f"SKIPPED:{skipped_ref}:dependency_failed:{ref}")
@@ -1930,12 +2001,14 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
         # Read the story state before teardown destroys it: the phase
         # classification is not used here, but the branch is — it is what
         # lets a human (or a later dependent) find the escalated story's work.
+        draft_out = {}
         _, pr, _, branch = determine_outcome(ref, story.get("logFile"), story.get("containerId"),
-                                             state_dir=str(self.state_dir))
+                                             state_dir=str(self.state_dir), draft_out=draft_out)
         log(f"Story {ref} hit the rate limit {attempts} times — escalating, clone kept at "
             f"{story['clonePath']}")
         self._finish_story(story, "escalated", pr, outcome_label="rate_limit_exhausted",
-                           keep_clone=True, branch=branch)
+                           keep_clone=True, branch=branch,
+                           draft_pr=draft_out.get("draftPrNumber", "none"))
         return True
 
     def _running_container(self, container_id):
@@ -2204,7 +2277,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                     del self.launch_threads[ref]
 
     def check_completions(self):
-        """Check active stories for process completion."""
+        """Check active stories for process completion.
+
+        A success outcome (complete, handed_off) whose PR is still a draft is
+        escalated with outcome `draft_pr`: unreviewable work must not unblock
+        dependents. A failed draft lookup keeps the outcome.
+        """
         for story in list(self.sm.stories_with_status("active")):
             ref = story["ref"]
             pid = story.get("pid")
@@ -2229,10 +2307,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             if self._handle_transient_exit(story):
                 continue
 
+            draft_out = {}
             outcome, pr, esc_reason, branch = determine_outcome(
                 ref, story.get("logFile"), story.get("containerId"),
-                state_dir=str(self.state_dir),
+                state_dir=str(self.state_dir), draft_out=draft_out,
             )
+            draft_pr = draft_out.get("draftPrNumber", "none")
 
             if esc_reason:
                 log(f"Story {ref} exited with non-terminal phase — marking as escalated ({esc_reason})")
@@ -2245,11 +2325,13 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 log(f"Story {ref} reported complete but created no PR — marking as error")
                 outcome = "error"
 
-            self._finish_story(
-                story, outcome, pr,
-                outcome_label="no_pr_created" if no_pr_downgrade else None,
-                branch=branch,
-            )
+            outcome_label = "no_pr_created" if no_pr_downgrade else None
+            downgraded = self._downgrade_draft_pr("Story", ref, outcome, pr)
+            if downgraded != outcome:
+                outcome, outcome_label = downgraded, "draft_pr"
+
+            self._finish_story(story, outcome, pr, outcome_label=outcome_label, branch=branch,
+                               draft_pr=draft_pr)
 
     def _finish_dry_run_story(self, story, proc):
         """Record a dry-run story's smoke result. Nothing is torn down."""

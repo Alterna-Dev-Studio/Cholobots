@@ -50,6 +50,7 @@ Add every bug in `selected` to TodoWrite by subject in that order. Pick the firs
 2. Make sure the working tree is clean, then branch from the fetched upstream: `git fetch upstream && git switch -c fix/<ref>-<short-slug> upstream/main` (slug from the issue subject, lowercase, hyphens, 3-4 words). Local `main` is not the base; `upstream` is Heaven's repo.
 3. Fetch the full issue details: `get_issue(project=39, ref=<ref>)` for the description
 4. Set the issue to `In progress`: `update_issue(project=39, ref=<ref>, status="In progress")`
+5. Open the draft PR right away, following **Open or resume the draft** in [`../shared/early-draft-pr.md`](../shared/early-draft-pr.md): title `fix(#<ref>): <subject>`, base `main`, no label (this sweep never closes bugs on merge). If the push or `gh pr create` fails, set the issue `Blocked` with the `escalation-needed` tag, assign it to `"Jon Roberts"`, report the error and stop this bug before investigating.
 
 ### 2b. Investigate and fix
 
@@ -83,12 +84,14 @@ Run, as foreground Bash calls (no `run_in_background`, this runs headless):
 
 Fix every failure, then re-run.
 
-### 2d. Commit, PR, and mark in review
+### 2d. Commit, mark the PR ready, and mark in review
+
+Every commit made while fixing (a failing regression test, the fix) is followed by **Push after every commit** in `early-draft-pr.md`.
 
 1. Commit the changes (checks must pass first). Use the trailer from `.claude/skills/shared/commit-attribution.md`.
-2. Push the branch to upstream: `git push -u upstream fix/<ref>-<short-slug>`
-3. Create the PR: `env -u GH_TOKEN gh pr create --repo MrsBohemian/Cholobots --base main --head fix/<ref>-<short-slug> --title "fix(#<ref>): <subject>"`
-4. Run the Codex review on the new PR following `.claude/skills/shared/codex-review.md`. A review failure is reported, not fatal; continue with the remaining steps.
+2. Push the branch to upstream (**Push after every commit**).
+3. Mark the draft ready following **Mark ready** in `early-draft-pr.md`, with a body that links the bug (`Fixes bug [#<ref>](https://backlog.growthgarage.org/project/cholo-bots/issue/<ref>)`) and summarises the fix and its regression tests or manual steps.
+4. Run the Codex review on the now-ready PR following `.claude/skills/shared/codex-review.md`. A review failure is reported, not fatal; continue with the remaining steps.
 5. Update Taiga: set the status to `Ready for review`: `update_issue(project=39, ref=<ref>, status="Ready for review")`.
 6. Comment the PR link: `add_comment(project=39, ref=<ref>, text="PR: https://github.com/MrsBohemian/Cholobots/pull/<n>", entity_type="issue")`
 7. Assign the issue to Jon for review: `assign_item(project=39, ref=<ref>, username="Jon Roberts", entity_type="issue")`

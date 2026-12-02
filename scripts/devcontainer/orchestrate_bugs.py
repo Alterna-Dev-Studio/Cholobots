@@ -99,6 +99,7 @@ class BugRecord(TypedDict):
     completedAt: str | None
     outcome: str | None
     prNumber: Any
+    draftPrNumber: NotRequired[int | None]
     containerId: str | None
     launchAttempts: NotRequired[int]
     teardownFailed: NotRequired[bool]
@@ -256,7 +257,7 @@ class StateManager:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from orchestrate_epic import (  # noqa: E402
     HostRepoBaseMixin, PushAccessGateMixin, container_push_access_problem,
-    is_agent_process, launch_failure_reason, read_log_tail, valid_pr_number,
+    is_agent_process, launch_failure_reason, note_draft_pr, read_log_tail, valid_pr_number,
 )
 from save_work import save_clone_work  # noqa: E402
 
@@ -282,11 +283,13 @@ def _classify_phase(phase, pr):
     return None, None
 
 
-def determine_outcome(ref, log_file, container_id=None, state_dir="/tmp"):
+def determine_outcome(ref, log_file, container_id=None, state_dir="/tmp", draft_out=None):
     """Determine the outcome of a completed bug-fix process.
 
     Returns (outcome, pr_number, escalation_reason). escalation_reason is
-    non-None only when a non-terminal phase was downgraded to escalated.
+    non-None only when a non-terminal phase was downgraded to escalated. When
+    `draft_out` is a dict, it receives "draftPrNumber" ("none"-or-digits string)
+    from the state file; a draft is never counted as the PR.
     """
     outcome = "error"
     pr_number = "none"
@@ -304,6 +307,7 @@ def determine_outcome(ref, log_file, container_id=None, state_dir="/tmp"):
                 bug_state = json.loads(result.stdout)
                 phase = bug_state.get("phase", "")
                 pr = bug_state.get("prNumber")
+                note_draft_pr(draft_out, bug_state)
 
                 pr_number = valid_pr_number(pr) or "none"
 
@@ -333,6 +337,7 @@ def determine_outcome(ref, log_file, container_id=None, state_dir="/tmp"):
                     bug_state = json.loads(f.read())
                 phase = bug_state.get("phase", "")
                 pr = bug_state.get("prNumber")
+                note_draft_pr(draft_out, bug_state)
 
                 pr_number = valid_pr_number(pr) or "none"
 
@@ -810,10 +815,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 continue
 
             log(f"Bug {ref} PID {pid} is dead, checking outcome")
+            draft_out = {}
             outcome, pr, esc_reason = determine_outcome(
                 ref, bug.get("logFile"), bug.get("containerId"),
-                state_dir=str(self.state_dir),
+                state_dir=str(self.state_dir), draft_out=draft_out,
             )
+            draft_pr = self._draft_pr_value(ref, draft_out.get("draftPrNumber", "none"))
 
             if esc_reason:
                 log(f"Bug {ref} exited with non-terminal phase — marking as escalated ({esc_reason})")
@@ -823,6 +830,11 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             if no_pr_downgrade:
                 log(f"Bug {ref} reported complete but created no PR — marking as error")
                 outcome = "error"
+
+            outcome_label = outcome
+            downgraded = self._downgrade_draft_pr("Bug", ref, outcome, pr)
+            if downgraded != outcome:
+                outcome, outcome_label = downgraded, "draft_pr"
 
             if outcome != "error":
                 try:
@@ -835,21 +847,28 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                 status = "complete" if outcome == "already_closed" else outcome
                 self.sm.update_bug(
                     ref,
-                    status=status, outcome=outcome,
+                    status=status, outcome=outcome_label,
                     completedAt=utcnow_iso(), prNumber=pr_value, pid=None,
+                    draftPrNumber=draft_pr,
                 )
-                self._teardown_finished(ref, bug["clonePath"], outcome)
-                emit(f"COMPLETED:{ref}:{outcome}:{pr}")
+                self._teardown_finished(ref, bug["clonePath"], outcome_label)
+                emit(f"COMPLETED:{ref}:{outcome_label}:{pr}")
+                if outcome == "escalated" and draft_pr is not None:
+                    emit(f"DRAFT_PR:{ref}:{draft_pr}")
             elif no_pr_downgrade:
                 self.sm.update_bug(
                     ref,
                     status="error", outcome="no_pr_created",
-                    completedAt=utcnow_iso(), pid=None,
+                    completedAt=utcnow_iso(), pid=None, draftPrNumber=draft_pr,
                 )
                 self._teardown_finished(ref, bug["clonePath"], "no_pr_created")
                 emit(f"COMPLETED:{ref}:error:{pr}")
-            elif self._requeue_after_teardown(ref, bug["clonePath"], pid=None):
-                log(f"Bug {ref} reset to queued")
+            else:
+                # Keep the early draft's number across the requeue: the relaunch
+                # resumes that draft, and the parent state is its only record.
+                keep = {} if draft_pr is None else {"draftPrNumber": draft_pr}
+                if self._requeue_after_teardown(ref, bug["clonePath"], pid=None, **keep):
+                    log(f"Bug {ref} reset to queued")
 
         for bug in list(self.sm.bugs_with_status("launching")):
             ref = bug["ref"]
@@ -1049,7 +1068,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                     del self.launch_threads[ref]
 
     def check_completions(self):
-        """Check active bugs for process completion."""
+        """Check active bugs for process completion.
+
+        A `complete` outcome whose PR is still a draft is escalated with outcome
+        `draft_pr`: the fix was never marked ready, so it is not done. A failed
+        draft lookup keeps the outcome.
+        """
         for bug in list(self.sm.bugs_with_status("active")):
             ref = bug["ref"]
             pid = bug.get("pid")
@@ -1062,10 +1086,12 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             elif pid is not None and is_agent_process(pid):
                 continue
 
+            draft_out = {}
             outcome, pr, esc_reason = determine_outcome(
                 ref, bug.get("logFile"), bug.get("containerId"),
-                state_dir=str(self.state_dir),
+                state_dir=str(self.state_dir), draft_out=draft_out,
             )
+            draft_pr = self._draft_pr_value(ref, draft_out.get("draftPrNumber", "none"))
 
             if esc_reason:
                 log(f"Bug {ref} exited with non-terminal phase — marking as escalated ({esc_reason})")
@@ -1086,15 +1112,30 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             # the distinct outcome label for auditability.
             status = "complete" if outcome == "already_closed" else outcome
             outcome_label = "no_pr_created" if no_pr_downgrade else outcome
+            downgraded = self._downgrade_draft_pr("Bug", ref, outcome, pr)
+            if downgraded != outcome:
+                outcome, outcome_label, status = downgraded, "draft_pr", downgraded
             self.sm.update_bug(
                 ref,
                 status=status, outcome=outcome_label,
                 completedAt=utcnow_iso(), prNumber=pr_value, pid=None,
+                draftPrNumber=draft_pr,
             )
             self._teardown_finished(ref, bug["clonePath"], outcome_label)
             with self.proc_lock:
                 self.child_procs.pop(ref, None)
             emit(f"COMPLETED:{ref}:{outcome_label}:{pr}")
+            if outcome == "escalated" and draft_pr is not None:
+                emit(f"DRAFT_PR:{ref}:{draft_pr}")
+
+    @staticmethod
+    def _draft_pr_value(ref, draft):
+        """Convert determine_outcome's "none"-or-digits draft string to an int or None."""
+        try:
+            return None if draft == "none" else int(draft)
+        except (ValueError, TypeError):
+            log(f"Bug {ref}: non-integer draftPrNumber '{draft}', treating as None")
+            return None
 
     def fill_slots(self):
         """Fill empty concurrency slots with queued bugs.

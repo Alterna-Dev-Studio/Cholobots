@@ -141,6 +141,7 @@ Go back to **Step 2** to handle the new exit code.
 
 ## Notes
 
+- **The train refuses draft PRs in both modes** (exit 1, naming them). A draft is work in progress or an escalated run; skipping a stack member would merge its children without it, and `gh pr merge` would fail on it anyway. Mark the PR ready (`gh pr ready`), close it, or leave it out. `--resume` keeps its stored queue and does not re-check.
 - The script writes state after every PR transition, so `--resume` always picks up where it left off.
 - `monitor-pr-stability.sh` is called by the script for CI polling — the wrapper does not call it directly.
 - `taiga-story.sh` is called by the script for Taiga status checks — the wrapper does not call it directly.
