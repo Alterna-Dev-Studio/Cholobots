@@ -12,6 +12,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts", "devcontainer"))
 
+from save_work import SaveResult  # noqa: E402
 from orchestrate_bugs import (
     StateManager,
     Orchestrator,
@@ -1486,14 +1487,15 @@ class TestBugAgentRunsThroughExecSkill:
         orch = make_orch(tmp_path, [101], concurrency=1)
         orch.sm.update_bug(101, status="launching")
         bug = orch.sm.get_bug(101)
-        skill = (
-            Path(bug["clonePath"]) / ".claude/skills/fix-and-remediate-bug/SKILL.md"
-        )
-        skill.parent.mkdir(parents=True)
-        skill.write_text("skill")
 
         def scripts(script_name, *args, timeout=60, ref=None):
-            return ("CONTAINER_ID=abc123\n", 0) if script_name == "launch.sh" else ("", 0)
+            if script_name != "launch.sh":
+                return "", 0
+            # launch.sh creates the clone, skill included.
+            skill = Path(bug["clonePath"]) / ".claude/skills/fix-and-remediate-bug/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("skill")
+            return "CONTAINER_ID=abc123\n", 0
 
         monkeypatch.setattr(orch, "_run_script", scripts)
         # subprocess.Popen is stubbed globally below, which would also catch the
@@ -1567,18 +1569,19 @@ class TestBaseBranchIsFetchedAndPropagated:
         orch.sm.update_bug(101, status="launching")
         checked, launch_args = [], []
 
+        bug = orch.sm.get_bug(101)
+
         def scripts(script_name, *args, timeout=60, ref=None):
             if script_name == "launch.sh":
                 launch_args.append(args)
+                skill = Path(bug["clonePath"]) / ".claude/skills/fix-and-remediate-bug/SKILL.md"
+                skill.parent.mkdir(parents=True)
+                skill.write_text("skill")
                 return "CONTAINER_ID=abc123\n", 0
             return "", 0
 
         monkeypatch.setattr(orch, "_run_script", scripts)
         monkeypatch.setattr(orch, "_ensure_base_reachable", lambda base: checked.append(base) or True)
-        bug = orch.sm.get_bug(101)
-        skill = Path(bug["clonePath"]) / ".claude/skills/fix-and-remediate-bug/SKILL.md"
-        skill.parent.mkdir(parents=True)
-        skill.write_text("skill")
         popen_calls = []
 
         class FakeProc:
@@ -1592,7 +1595,7 @@ class TestBaseBranchIsFetchedAndPropagated:
         assert orch.launch_bug(101) is True
 
         assert checked == ["epic/46-x"]
-        assert launch_args == [(bug["clonePath"], "epic/46-x")]
+        assert launch_args == [(bug["clonePath"], "epic/46-x", "--require-push-access")]
         # The worker's second argument is the base, so it branches and opens
         # its PR against it instead of falling back to upstream/main.
         assert popen_calls[0][3] == "101 epic/46-x"
@@ -1711,3 +1714,499 @@ class TestResumeMapsAlreadyClosedToComplete:
         assert bug["status"] == "complete"
         assert bug["outcome"] == "already_closed"
         assert orch.sm.count_status("complete") == 1
+
+
+# ── #309: unpushed work survives teardown, push access gates launches ──
+
+
+def _fake_teardown(tmp_path, delete=True):
+    """A teardown.sh that logs its argv and deletes the clone unless told
+    --keep-clone, like the real one. `--keep-clone` is the container-stop
+    phase: it stands in for the agent's last write before its container dies,
+    so a snapshot taken after it holds that write."""
+    calls = tmp_path / "teardown-calls.log"
+    script = tmp_path / "teardown.sh"
+    remove = 'rm -rf "$1"' if delete else ":"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{calls}"\n'
+        'if [ "${2:-}" = "--keep-clone" ]; then\n'
+        '  [ -d "$1/.git" ] && echo "written as the container stopped" > "$1/agent-last-write.txt"\n'
+        '  exit 0\n'
+        'fi\n'
+        f"{remove}\n"
+    )
+    script.chmod(0o755)
+    return calls
+
+
+def _teardown_calls(calls):
+    return calls.read_text().splitlines() if calls.exists() else []
+
+
+def _clone_of_host(orch, ref=101):
+    """A shallow clone of the orchestrator's sandbox host repo, as launch.sh
+    makes it, with `upstream` added and fetched as a worker leaves it."""
+    clone = orch.sm.get_bug(ref)["clonePath"]
+    Path(clone).parent.mkdir(parents=True, exist_ok=True)
+    _git(orch.repo_root, "clone", "-q", "--depth", "1", "--branch", "main",
+         f"file://{orch.repo_root}", clone)
+    _git(clone, "remote", "add", "upstream", _git(orch.repo_root, "remote", "get-url", "upstream"))
+    _git(clone, "fetch", "-q", "upstream")
+    return clone
+
+
+def _commit_fix(clone, ref=101):
+    _git(clone, "switch", "-q", "-c", f"fix/{ref}-thing", "upstream/main")
+    (Path(clone) / "fix.txt").write_text("fixed\n")
+    _git(clone, "add", "fix.txt")
+    _git(clone, "commit", "-q", "-m", f"fix(#{ref}): thing")
+    return _git(clone, "rev-parse", "HEAD")
+
+
+def _host_saved_refs(orch):
+    out = _git(orch.repo_root, "for-each-ref", "--format=%(refname)", "refs/saved")
+    return out.splitlines() if out else []
+
+
+class TestTeardownSavesUnpushedWork:
+    """#309: a worker that committed but could not push escalated, and teardown
+    deleted the clone holding the only copy of the commits."""
+
+    def test_unpushed_commit_is_saved_in_the_host_repo_before_the_clone_goes(self, tmp_path):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = _clone_of_host(orch)
+        sha = _commit_fix(clone)
+        calls = _fake_teardown(tmp_path)
+
+        assert orch._teardown(clone) is True
+
+        refs = orch.sm.get_bug(101)["savedRefs"]
+        branch_ref = next(r for r in refs if r.endswith("/fix/101-thing"))
+        assert branch_ref.startswith("refs/saved/bug-101/")
+        assert _git(orch.repo_root, "rev-parse", branch_ref) == sha
+        assert sorted(_host_saved_refs(orch)) == sorted(refs)
+        # The container is stopped first, the clone removed last.
+        assert _teardown_calls(calls) == [f"{clone} --keep-clone", clone]
+        assert not os.path.exists(clone)
+        assert "cloneKept" not in orch.sm.get_bug(101)
+
+    def test_the_snapshot_is_taken_after_the_container_stops(self, tmp_path):
+        """An agent still running while the clone is copied could write after
+        the copy; the write made as its container stopped must be in it."""
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = _clone_of_host(orch)
+        _fake_teardown(tmp_path)
+
+        orch._teardown(clone)
+
+        [wip] = orch.sm.get_bug(101)["savedRefs"]
+        assert wip.endswith("/wip")
+        assert _git(orch.repo_root, "show", f"{wip}:agent-last-write.txt") == "written as the container stopped"
+
+    def test_a_pushed_branch_is_not_saved(self, tmp_path):
+        """A successful worker pushed with `git push -u upstream`, which updates
+        the remote-tracking ref, so nothing is saved (Codex P2 on PR #50)."""
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = _clone_of_host(orch)
+        _commit_fix(clone)
+        _git(clone, "push", "-q", "-u", "upstream", "fix/101-thing")
+        calls = _fake_teardown(tmp_path)
+        (tmp_path / "teardown.sh").write_text(
+            "#!/usr/bin/env bash\n"
+            f'echo "$*" >> "{calls}"\n'
+            '[ "${2:-}" = "--keep-clone" ] || rm -rf "$1"\n'
+        )
+
+        assert orch._teardown(clone) is True
+
+        assert "savedRefs" not in orch.sm.get_bug(101)
+        assert _host_saved_refs(orch) == []
+        assert not os.path.exists(clone)
+
+    def test_untracked_files_and_a_detached_head_are_saved(self, tmp_path):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = _clone_of_host(orch)
+        _git(clone, "switch", "-q", "--detach", "upstream/main")
+        (Path(clone) / "detached.txt").write_text("d\n")
+        _git(clone, "add", "detached.txt")
+        _git(clone, "commit", "-q", "-m", "detached work")
+        detached_sha = _git(clone, "rev-parse", "HEAD")
+        (Path(clone) / "tests_new.py").write_text("untracked\n")
+        _fake_teardown(tmp_path)
+
+        orch._teardown(clone)
+
+        refs = orch.sm.get_bug(101)["savedRefs"]
+        head = next(r for r in refs if r.endswith("/HEAD"))
+        wip = next(r for r in refs if r.endswith("/wip"))
+        assert _git(orch.repo_root, "rev-parse", head) == detached_sha
+        assert _git(orch.repo_root, "show", f"{wip}:tests_new.py") == "untracked"
+
+    def test_a_failed_save_keeps_the_clone(self, tmp_path, monkeypatch):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = _clone_of_host(orch)
+        _commit_fix(clone)
+        calls = _fake_teardown(tmp_path)
+        monkeypatch.setattr(
+            "orchestrate_bugs.save_clone_work",
+            lambda *a, **k: SaveResult(ok=False, error="git fetch failed"),
+        )
+
+        assert orch._teardown(clone) is True
+
+        assert _teardown_calls(calls) == [f"{clone} --keep-clone"]
+        assert os.path.isdir(clone)
+        assert orch.sm.get_bug(101)["cloneKept"] is True
+
+    def test_no_save_when_the_container_cannot_be_stopped(self, tmp_path, monkeypatch):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = _clone_of_host(orch)
+        _commit_fix(clone)
+        (tmp_path / "teardown.sh").write_text("#!/usr/bin/env bash\nexit 1\n")
+        (tmp_path / "teardown.sh").chmod(0o755)
+        saves = []
+        monkeypatch.setattr("orchestrate_bugs.save_clone_work",
+                            lambda *a, **k: saves.append(a) or SaveResult(ok=True))
+
+        assert orch._teardown(clone) is False
+
+        assert saves == []
+        assert os.path.isdir(clone)
+
+    def test_repeated_cleanup_records_each_saved_ref_once(self, tmp_path):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = _clone_of_host(orch)
+        _commit_fix(clone)
+        _fake_teardown(tmp_path, delete=False)
+
+        orch._teardown(clone)
+        first = list(orch.sm.get_bug(101)["savedRefs"])
+        orch._teardown(clone)
+
+        assert orch.sm.get_bug(101)["savedRefs"] == first
+        assert len(_host_saved_refs(orch)) == len(first)
+
+    def test_escalated_completion_saves_the_work(self, tmp_path, monkeypatch, capsys):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = _clone_of_host(orch)
+        _commit_fix(clone)
+        _fake_teardown(tmp_path)
+        orch.sm.update_bug(101, status="active", pid=99999)
+        monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
+        monkeypatch.setattr(
+            "orchestrate_bugs.determine_outcome",
+            lambda ref, log_file, container_id=None, state_dir="/tmp": ("escalated", "none", None),
+        )
+
+        orch.check_completions()
+
+        bug = orch.sm.get_bug(101)
+        assert bug["status"] == "escalated"
+        assert any(r.endswith("/fix/101-thing") for r in bug["savedRefs"])
+        assert "COMPLETED:101:escalated:none" in capsys.readouterr().out
+
+
+class TestSavedWorkIsAnnouncedOnTaiga:
+    def _comment_script(self, tmp_path, rc=0):
+        log = tmp_path / "taiga-comment.log"
+        script = tmp_path / "taiga-comment.sh"
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "%s\\n" "$@" >> "{log}"\n'
+            f"exit {rc}\n"
+        )
+        script.chmod(0o755)
+        return script, log
+
+    def test_the_bug_gets_a_recovery_pointer(self, tmp_path):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        script, log = self._comment_script(tmp_path)
+        orch.taiga_comment_script = str(script)
+        clone = _clone_of_host(orch)
+        _commit_fix(clone)
+        _fake_teardown(tmp_path)
+
+        orch._teardown(clone)
+
+        args = log.read_text()
+        bug = orch.sm.get_bug(101)
+        assert args.splitlines()[0] == str(bug["id"])
+        assert "--issue" in args.splitlines()
+        for ref in bug["savedRefs"]:
+            assert ref in args
+        assert str(orch.repo_root) in args
+        assert bug["savedNoticePosted"] is True
+
+    def test_a_failed_comment_is_recorded_not_raised(self, tmp_path):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        script, _ = self._comment_script(tmp_path, rc=1)
+        orch.taiga_comment_script = str(script)
+        clone = _clone_of_host(orch)
+        _commit_fix(clone)
+        _fake_teardown(tmp_path)
+
+        assert orch._teardown(clone) is True
+
+        assert orch.sm.get_bug(101)["savedNoticePosted"] is False
+        assert not os.path.exists(clone)
+
+    def test_no_comment_without_saved_work(self, tmp_path):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        script, log = self._comment_script(tmp_path)
+        orch.taiga_comment_script = str(script)
+        clone = _clone_of_host(orch)
+        _fake_teardown(tmp_path)
+        (tmp_path / "teardown.sh").write_text(
+            "#!/usr/bin/env bash\n[ \"${2:-}\" = \"--keep-clone\" ] || rm -rf \"$1\"\n")
+
+        orch._teardown(clone)
+
+        assert not log.exists()
+
+
+class TestKeptCloneIsNotRelaunched:
+    """A bug whose clone was kept with unsaved work is terminal: relaunching
+    would run over the kept work."""
+
+    def _orch(self, tmp_path, monkeypatch):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        torn_down = []
+
+        def keep(path):
+            torn_down.append(path)
+            orch.sm.update_bug(101, cloneKept=True)
+            return True
+
+        monkeypatch.setattr(orch, "_teardown", keep)
+        monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
+        return orch, torn_down
+
+    def test_signal_cleanup_does_not_requeue_a_kept_clone(self, tmp_path, monkeypatch, capsys):
+        orch, torn_down = self._orch(tmp_path, monkeypatch)
+        orch.sm.update_bug(101, status="active", pid=None)
+
+        orch._cleanup_active()
+
+        bug = orch.sm.get_bug(101)
+        assert torn_down == [bug["clonePath"]]
+        assert (bug["status"], bug["outcome"]) == ("error", "clone_kept")
+        assert "COMPLETED:101:clone_kept:none" in capsys.readouterr().out
+
+    def test_launching_cleanup_does_not_requeue_a_kept_clone(self, tmp_path, monkeypatch, capsys):
+        orch, torn_down = self._orch(tmp_path, monkeypatch)
+        orch.sm.update_bug(101, status="launching")
+
+        orch._cleanup_launching()
+
+        bug = orch.sm.get_bug(101)
+        assert torn_down == [bug["clonePath"]]
+        assert (bug["status"], bug["outcome"]) == ("error", "clone_kept")
+        assert "COMPLETED:101:clone_kept:none" in capsys.readouterr().out
+        assert orch.sm.next_queued_ref() is None
+
+    def test_resume_does_not_requeue_a_kept_clone(self, tmp_path, monkeypatch):
+        orch, _ = self._orch(tmp_path, monkeypatch)
+        orch.sm.update_bug(101, status="launching")
+
+        orch._resume()
+
+        assert orch.sm.get_bug(101)["outcome"] == "clone_kept"
+        assert orch.sm.next_queued_ref() is None
+
+    def test_launch_failure_does_not_retry_over_a_kept_clone(self, tmp_path, monkeypatch):
+        orch, _ = self._orch(tmp_path, monkeypatch)
+        orch.sm.update_bug(101, status="launching")
+
+        orch._handle_launch_failure(101, orch.sm.get_bug(101)["clonePath"], "boom")
+
+        assert orch.sm.get_bug(101)["status"] == "error"
+        assert orch.sm.next_queued_ref() is None
+
+
+class TestAnExistingCloneIsNeverReused:
+    """launch.sh reuses whatever is at the clone path, so a directory left by
+    an earlier run (a kept clone) must not be launched over."""
+
+    def test_launch_refuses_a_leftover_clone(self, tmp_path, monkeypatch, capsys):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        orch.sm.update_bug(101, status="launching")
+        clone = Path(orch.sm.get_bug(101)["clonePath"])
+        (clone / ".git").mkdir(parents=True)
+        (clone / "work.txt").write_text("kept by an earlier run\n")
+        scripts = []
+        monkeypatch.setattr(orch, "_run_script",
+                            lambda name, *a, **k: scripts.append(name) or ("", 0))
+        monkeypatch.setattr(orch, "_ensure_base_reachable", lambda base: True)
+
+        assert orch.launch_bug(101) is False
+
+        bug = orch.sm.get_bug(101)
+        assert (bug["status"], bug["outcome"]) == ("error", "stale_clone")
+        assert scripts == []
+        assert (clone / "work.txt").read_text() == "kept by an earlier run\n"
+        assert "COMPLETED:101:stale_clone:none" in capsys.readouterr().out
+
+
+class TestKeptClonesSurviveLaterCleanup:
+    """_final_cleanup tears down every bug's clone path; a clone that was kept
+    (unsaved work, or left by an earlier run) must only lose its container."""
+
+    def test_final_cleanup_keeps_a_clone_kept_with_unsaved_work(self, tmp_path, monkeypatch):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        clone = _clone_of_host(orch)
+        _commit_fix(clone)
+        calls = _fake_teardown(tmp_path)
+        monkeypatch.setattr("orchestrate_bugs.save_clone_work",
+                            lambda *a, **k: SaveResult(ok=False, error="boom"))
+        orch._teardown(clone)
+        monkeypatch.undo()
+
+        orch._final_cleanup()
+
+        assert os.path.isdir(clone)
+        assert _teardown_calls(calls) == [f"{clone} --keep-clone", f"{clone} --keep-clone"]
+        assert _host_saved_refs(orch) == []
+
+    def test_final_cleanup_leaves_a_refused_stale_clone_alone(self, tmp_path, monkeypatch):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        orch.sm.update_bug(101, status="launching")
+        clone = _clone_of_host(orch)
+        _commit_fix(clone)
+        calls = _fake_teardown(tmp_path)
+        monkeypatch.setattr(orch, "_ensure_base_reachable", lambda base: True)
+        orch.launch_bug(101)
+
+        orch._final_cleanup()
+
+        assert os.path.isdir(clone)
+        assert _teardown_calls(calls) == [f"{clone} --keep-clone"]
+        assert orch.sm.get_bug(101)["cloneKept"] is True
+
+
+class TestLaunchRequiresPushAccessInTheContainer:
+    def _launch(self, tmp_path, monkeypatch, launch_rc):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        orch.sm.update_bug(101, status="launching")
+        seen = []
+
+        def scripts(name, *args, timeout=60, ref=None):
+            seen.append((name, args))
+            return ("", launch_rc)
+
+        monkeypatch.setattr(orch, "_run_script", scripts)
+        monkeypatch.setattr(orch, "_ensure_base_reachable", lambda base: True)
+        monkeypatch.setattr(orch, "_teardown", lambda path: True)
+        orch.launch_bug(101)
+        return orch, seen
+
+    def test_launch_sh_is_told_to_verify_push_access(self, tmp_path, monkeypatch):
+        orch, seen = self._launch(tmp_path, monkeypatch, launch_rc=1)
+
+        assert seen[0] == ("launch.sh", (orch.sm.get_bug(101)["clonePath"], "main", "--require-push-access"))
+
+    def test_a_container_without_push_access_is_a_named_launch_failure(self, tmp_path, monkeypatch, capsys):
+        self._launch(tmp_path, monkeypatch, launch_rc=4)
+
+        assert "LAUNCH_FAIL:101:no GitHub push access inside the container" in capsys.readouterr().out
+
+
+class TestPushAccessGate:
+    def test_nothing_launches_and_the_run_exits_3_resumable(self, tmp_path, monkeypatch, capsys):
+        orch = make_orch(tmp_path, [101, 102], concurrency=2)
+        orch.push_access_check = lambda: "GitHub rejected GH_TOKEN"
+        started = []
+        orch._launch_worker = lambda ref: started.append(ref)
+        monkeypatch.setattr(orch, "setup_signals", lambda: None)
+        monkeypatch.setattr(orch, "init_or_resume", lambda: None)
+        monkeypatch.setattr(orch, "_final_cleanup", lambda: None)
+
+        with pytest.raises(SystemExit) as exc:
+            orch.run()
+
+        assert exc.value.code == 3
+        assert started == []
+        assert orch.sm.state["phase"] == "running"
+        assert orch.sm.count_status("queued") == 2
+        assert "PUSH_ACCESS_FAIL:GitHub rejected GH_TOKEN" in capsys.readouterr().out
+
+    def test_a_resume_that_only_collects_needs_no_credential(self, tmp_path, monkeypatch):
+        orch = make_orch(tmp_path, [101], concurrency=1)
+        consulted = []
+        orch.push_access_check = lambda: consulted.append(True) or "no token"
+        orch.sm.update_bug(101, status="active", pid=99999)
+        monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
+        monkeypatch.setattr(
+            "orchestrate_bugs.determine_outcome",
+            lambda ref, log_file, container_id=None, state_dir="/tmp": ("complete", "77", None),
+        )
+        monkeypatch.setattr(orch, "_teardown", lambda path: True)
+
+        orch.check_completions()
+        orch.fill_slots()
+
+        assert consulted == []
+        assert orch.is_done()
+
+
+class TestTodaysFailureIsRefusedEndToEnd:
+    """The #309 run: no container token, an ssh-agent holding a key. Before,
+    every bug launched, could not open a PR, and lost its fix at teardown.
+    Now main() launches nothing and exits 3 with the reason in its output."""
+
+    def _run_main(self, tmp_path, monkeypatch, env, gh_body=None):
+        import orchestrate_bugs
+
+        scripts = tmp_path / "scripts"
+        scripts.mkdir()
+        launched = tmp_path / "launch-calls.log"
+        (scripts / "launch.sh").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{launched}"\n')
+        (scripts / "launch.sh").chmod(0o755)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        if gh_body is not None:
+            (bin_dir / "gh").write_text("#!/usr/bin/env bash\n" + gh_body)
+            (bin_dir / "gh").chmod(0o755)
+        bugs_file = tmp_path / "bugs.json"
+        bugs_file.write_text(json.dumps(make_bugs([101, 102])))
+        for name in ("GH_TOKEN", "CHOLOBOTS_CONTAINER_GH_TOKEN", "GITHUB_TOKEN"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("ORCHESTRATE_SCRIPT_DIR", str(scripts))
+        monkeypatch.setenv("ORCHESTRATE_STATE_DIR", str(tmp_path))
+        monkeypatch.setenv("ORCHESTRATE_REPO_ROOT", str(make_host_repo(tmp_path / "host", remote="upstream")))
+        monkeypatch.setenv("POLL_INTERVAL", "0")
+        monkeypatch.setattr(sys, "argv", ["orchestrate_bugs.py", "2", str(bugs_file)])
+        # The real handlers would outlive this test in the pytest process.
+        monkeypatch.setattr(orchestrate_bugs.Orchestrator, "setup_signals", lambda self: None)
+
+        with pytest.raises(SystemExit) as exc:
+            orchestrate_bugs.main()
+        return exc.value.code, launched
+
+    def test_an_ssh_agent_with_a_key_but_no_token_is_refused(self, tmp_path, monkeypatch, capsys):
+        sock = tmp_path / "agent.sock"
+        sock.write_text("")
+        code, launched = self._run_main(tmp_path, monkeypatch, {"SSH_AUTH_SOCK": str(sock)},
+                                        gh_body="echo true\n")
+
+        assert code == 3
+        assert not launched.exists()
+        out = capsys.readouterr()
+        assert "PUSH_ACCESS_FAIL:neither CHOLOBOTS_CONTAINER_GH_TOKEN nor GH_TOKEN is set" in out.out
+        state = json.loads((tmp_path / "parallel-fix-bugs.json").read_text())
+        assert state["phase"] == "running"
+        assert {b["status"] for b in state["bugs"]} == {"queued"}
+
+    def test_a_revoked_token_is_refused(self, tmp_path, monkeypatch, capsys):
+        code, launched = self._run_main(
+            tmp_path, monkeypatch, {"GH_TOKEN": "revoked-secret"},
+            gh_body='echo "HTTP 401: Bad credentials" >&2\nexit 1\n')
+
+        assert code == 3
+        assert not launched.exists()
+        out = capsys.readouterr()
+        assert "Bad credentials" in out.out
+        assert "revoked-secret" not in out.out + out.err

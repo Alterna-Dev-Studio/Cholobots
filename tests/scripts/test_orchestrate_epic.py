@@ -1680,7 +1680,7 @@ class TestBaseBranchResolution:
         orch.launch_story(101)
 
         assert orch.sm.get_story(101)["baseBranch"] == "main"
-        assert seen["call"] == ("launch.sh", (orch.sm.get_story(101)["clonePath"], "main"))
+        assert seen["call"] == ("launch.sh", (orch.sm.get_story(101)["clonePath"], "main", "--require-push-access"))
 
     def test_handed_off_dependency_is_a_valid_base(self, tmp_path, monkeypatch):
         orch, _ = _make_orchestrator(tmp_path, refs=(101, 102), base_branch="main")
@@ -1705,7 +1705,7 @@ class TestBaseBranchResolution:
         orch.launch_story(102)
 
         assert orch.sm.get_story(102)["baseBranch"] == "feature/foo-101"
-        assert seen["call"] == ("launch.sh", (orch.sm.get_story(102)["clonePath"], "feature/foo-101"))
+        assert seen["call"] == ("launch.sh", (orch.sm.get_story(102)["clonePath"], "feature/foo-101", "--require-push-access"))
 
     def test_multi_parent_story_uses_its_integration_branch(self, tmp_path, monkeypatch):
         """A story with two dependencies bases on its integration branch and
@@ -1727,7 +1727,7 @@ class TestBaseBranchResolution:
         story = orch.sm.get_story(103)
         assert story["status"] != "skipped"
         assert story["baseBranch"] == "epic/99999-integration-103"
-        assert seen["call"] == ("launch.sh", (story["clonePath"], "epic/99999-integration-103"))
+        assert seen["call"] == ("launch.sh", (story["clonePath"], "epic/99999-integration-103", "--require-push-access"))
 
     def test_unresolvable_dependency_skips_the_story(self, tmp_path, monkeypatch, capsys):
         orch, _ = _make_orchestrator(tmp_path, refs=(101, 102), base_branch="main")
@@ -3372,3 +3372,225 @@ class TestUsage:
         result = self._run(tmp_path, "--bogus")
         assert result.returncode == 1
         assert "--dry-run" in result.stderr
+
+
+# ── #309: container push access is verified before anything launches ──
+
+
+def _gh_api(stdout="true\n", returncode=0, stderr="", calls=None):
+    """A fake subprocess.run for `gh api repos/<repo> --jq .permissions.push`."""
+    def run(argv, **kwargs):
+        if calls is not None:
+            calls.append((argv, kwargs.get("env") or {}))
+        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+    return run
+
+
+class TestContainerGithubToken:
+    def test_the_container_token_wins_over_the_host_token(self):
+        from orchestrate_epic import container_github_token
+
+        assert container_github_token(
+            {"CHOLOBOTS_CONTAINER_GH_TOKEN": "c", "GH_TOKEN": "h"}) == ("c", "CHOLOBOTS_CONTAINER_GH_TOKEN")
+
+    def test_the_host_token_is_the_fallback(self):
+        from orchestrate_epic import container_github_token
+
+        assert container_github_token(
+            {"CHOLOBOTS_CONTAINER_GH_TOKEN": " ", "GH_TOKEN": "h"}) == ("h", "GH_TOKEN")
+
+    def test_no_token(self):
+        from orchestrate_epic import container_github_token
+
+        assert container_github_token({}) == (None, None)
+
+
+class TestContainerPushAccessProblem:
+    def test_ok_when_github_grants_push(self):
+        from orchestrate_epic import container_push_access_problem
+
+        calls = []
+        assert container_push_access_problem(
+            {"GH_TOKEN": "host-secret", "PATH": "/bin"}, run=_gh_api(calls=calls)) is None
+        [(argv, env)] = calls
+        assert argv == ["gh", "api", "repos/MrsBohemian/Cholobots", "--jq", ".permissions.push"]
+        # The token reaches gh through its environment, never argv.
+        assert env["GH_TOKEN"] == "host-secret"
+        assert "host-secret" not in " ".join(argv)
+
+    def test_the_container_token_is_the_one_checked(self):
+        from orchestrate_epic import container_push_access_problem
+
+        calls = []
+        container_push_access_problem(
+            {"GH_TOKEN": "h", "CHOLOBOTS_CONTAINER_GH_TOKEN": "c"}, run=_gh_api(calls=calls))
+        assert calls[0][1]["GH_TOKEN"] == "c"
+
+    def test_refused_without_any_token(self):
+        from orchestrate_epic import container_push_access_problem
+
+        calls = []
+        reason = container_push_access_problem({}, run=_gh_api(calls=calls))
+        assert reason is not None
+        assert "CHOLOBOTS_CONTAINER_GH_TOKEN" in reason and "GH_TOKEN" in reason
+        assert calls == []
+
+    def test_an_ssh_agent_alone_never_counts(self, tmp_path):
+        """The #309 host: no token, an ssh-agent socket. ssh can push but gh
+        cannot open a PR, so this is no access."""
+        from orchestrate_epic import container_push_access_problem
+
+        reason = container_push_access_problem(
+            {"SSH_AUTH_SOCK": str(tmp_path / "agent.sock")}, run=_gh_api())
+        assert reason is not None and "GH_TOKEN" in reason
+
+    def test_refused_when_github_rejects_the_token(self):
+        from orchestrate_epic import container_push_access_problem
+
+        reason = container_push_access_problem(
+            {"GH_TOKEN": "expired-secret"},
+            run=_gh_api(stdout="", returncode=1,
+                        stderr="HTTP 401: Bad credentials (token expired-secret)\nmore"))
+        assert reason is not None and "GH_TOKEN" in reason and "Bad credentials" in reason
+        assert "expired-secret" not in reason
+
+    def test_refused_when_the_token_cannot_push(self):
+        from orchestrate_epic import container_push_access_problem
+
+        reason = container_push_access_problem({"GH_TOKEN": "t"}, run=_gh_api(stdout="false\n"))
+        assert reason is not None and "push" in reason
+
+    def test_refused_when_gh_is_missing(self):
+        from orchestrate_epic import container_push_access_problem
+
+        def missing(argv, **kwargs):
+            raise FileNotFoundError("gh")
+
+        reason = container_push_access_problem({"GH_TOKEN": "t"}, run=missing)
+        assert reason is not None and "gh" in reason
+
+    def test_refused_when_github_does_not_answer(self):
+        from orchestrate_epic import container_push_access_problem
+
+        def hangs(argv, **kwargs):
+            assert kwargs["timeout"] <= 60
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        reason = container_push_access_problem({"GH_TOKEN": "t"}, run=hangs)
+        assert reason is not None and "TimeoutExpired" in reason
+
+
+class TestPushAccessGate:
+    """The check runs once, before the first launch, so a resume that only
+    collects finished stories and tears down never needs a credential."""
+
+    def _orch(self, tmp_path, problem):
+        orch, _ = _make_orchestrator(tmp_path)
+        consulted = []
+
+        def check():
+            consulted.append(True)
+            return problem
+
+        orch.push_access_check = check
+        return orch, consulted
+
+    def test_nothing_launches_without_push_access(self, tmp_path, capsys):
+        orch, consulted = self._orch(tmp_path, "no token")
+        started = []
+        orch._launch_worker = lambda ref: started.append(ref)
+
+        orch.fill_slots()
+        orch.fill_slots()
+
+        assert started == []
+        assert orch.sm.get_story(101)["status"] == "queued"
+        assert consulted == [True]
+        assert capsys.readouterr().out.count("PUSH_ACCESS_FAIL:no token") == 1
+        assert orch.is_done()
+
+    def test_the_check_runs_once_and_then_launches(self, tmp_path):
+        orch, consulted = self._orch(tmp_path, None)
+        orch._launch_worker = lambda ref: None
+
+        orch.fill_slots()
+        orch.sm.update_story(101, status="queued")
+        orch.fill_slots()
+
+        assert consulted == [True]
+        assert orch.sm.get_story(101)["status"] == "launching"
+
+    def test_no_check_when_nothing_is_queued(self, tmp_path):
+        orch, consulted = self._orch(tmp_path, "no token")
+        orch.sm.update_story(101, status="active", pid=None)
+
+        orch.fill_slots()
+
+        assert consulted == []
+
+    def test_run_exits_3_and_leaves_the_run_resumable(self, tmp_path, monkeypatch):
+        orch, _ = self._orch(tmp_path, "no token")
+        monkeypatch.setattr(orch, "setup_signals", lambda: None)
+        monkeypatch.setattr(orch, "init_or_resume", lambda: None)
+        monkeypatch.setattr(orch, "_final_cleanup", lambda: None)
+
+        with pytest.raises(SystemExit) as exc:
+            orch.run()
+
+        assert exc.value.code == 3
+        assert orch.sm.state["phase"] == "running"
+        assert orch.sm.get_story(101)["status"] == "queued"
+
+
+class TestMainWiresThePushAccessCheck:
+    def _main(self, tmp_path, monkeypatch, *extra):
+        import orchestrate_epic
+
+        stories = tmp_path / "stories.json"
+        stories.write_text("[]")
+        monkeypatch.setattr(sys, "argv", ["orchestrate_epic.py", "99999", "1", str(stories), *extra])
+        constructed = []
+
+        class FakeOrchestrator:
+            def __init__(self, *a, **k):
+                constructed.append(k)
+
+            def run(self):
+                pass
+
+        monkeypatch.setattr(orchestrate_epic, "Orchestrator", FakeOrchestrator)
+        orchestrate_epic.main()
+        return constructed[0]
+
+    def test_a_real_run_checks_push_access(self, tmp_path, monkeypatch):
+        import orchestrate_epic
+
+        kwargs = self._main(tmp_path, monkeypatch)
+
+        assert kwargs["push_access_check"] is orchestrate_epic.container_push_access_problem
+
+    def test_a_dry_run_never_pushes_so_needs_no_credential(self, tmp_path, monkeypatch):
+        kwargs = self._main(tmp_path, monkeypatch, "--dry-run")
+
+        assert kwargs["push_access_check"] is None and kwargs["dry_run"] is True
+
+
+class TestLaunchRequiresPushAccessInTheContainer:
+    def _launch_args(self, tmp_path, monkeypatch, dry_run):
+        orch, _ = _make_orchestrator(tmp_path, dry_run=dry_run)
+        seen = []
+
+        def scripts(script_name, *args, timeout=60, ref=None):
+            seen.append((script_name, args))
+            return "CONTAINER_ID=abc\n", 0
+
+        monkeypatch.setattr(orch, "_run_script", scripts)
+        orch._launch_container(101, "/tmp/x/story-101", "main")
+        return seen[0][1]
+
+    def test_a_real_run_makes_launch_sh_verify_push_access(self, tmp_path, monkeypatch):
+        assert self._launch_args(tmp_path, monkeypatch, dry_run=False) == (
+            "/tmp/x/story-101", "main", "--require-push-access")
+
+    def test_a_dry_run_does_not(self, tmp_path, monkeypatch):
+        assert self._launch_args(tmp_path, monkeypatch, dry_run=True) == ("/tmp/x/story-101", "main")

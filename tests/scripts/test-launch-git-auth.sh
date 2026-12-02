@@ -48,6 +48,15 @@ case " $* " in
     *" -i "* | *--password-stdin*) stdin="$(cat)" ;;
 esac
 echo "docker $* <<stdin:$stdin>>" >>"$STUB_LOG_DIR/docker.log"
+# STUB_EXEC_FAIL: a docker exec whose argv contains this text fails.
+if [ -n "${STUB_EXEC_FAIL:-}" ] && [ "${1:-}" = "exec" ] && [[ "$*" == *"$STUB_EXEC_FAIL"* ]]; then
+    exit 1
+fi
+# The container's answer to "can this token push?".
+if [[ "$*" == *"gh api repos/MrsBohemian/Cholobots --jq .permissions.push"* ]]; then
+    echo "${STUB_GH_PUSH:-true}"
+    exit 0
+fi
 # Emulate the container's global git config in a file, so tests can assert resulting state.
 case "$*" in
     *"git config --global "*"url."*)
@@ -83,7 +92,7 @@ mkdir -p "$STUB_LOG_DIR"
 
 export XDG_CACHE_HOME="$TMP/cache"
 unset GH_TOKEN GITHUB_TOKEN GH_TOKEN_FOR_PACKAGES CHOLOBOTS_CONTAINER_GH_TOKEN SSH_AUTH_SOCK \
-    CHOLOBOTS_DEVCONTAINER_IMAGE STUB_PULL_EXIT || true
+    CHOLOBOTS_DEVCONTAINER_IMAGE STUB_PULL_EXIT STUB_EXEC_FAIL STUB_GH_PUSH || true
 
 # Sandbox source repo holding a copy of the scripts, so launch.sh's REPO_ROOT is the sandbox.
 SANDBOX="$TMP/sandbox"
@@ -107,7 +116,7 @@ launch() { # path [args...]; stdout to $TMP/out, stderr to $TMP/err
 
 echo "=== launch.sh git auth, remotes, override config ==="
 
-# 1. Container token: only it reaches `devcontainer up`; the host token stays host-side.
+# 1. CHOLOBOTS_CONTAINER_GH_TOKEN wins over the host token, which then stays host-side.
 reset_logs
 GH_TOKEN=hosttoken CHOLOBOTS_CONTAINER_GH_TOKEN=ctoken launch "$TMP/wt1" feature/one --worktree main || true
 assert_true "1: up sees the container token" "grep -q 'GH_TOKEN=ctoken\$' \"\$STUB_LOG_DIR/up.log\""
@@ -128,24 +137,32 @@ assert_true "1: container token appears in no argv" \
     "! grep -v 'gh auth login' \"\$STUB_LOG_DIR/docker.log\" | grep -q ctoken"
 assert_true "1: stdout is exactly CONTAINER_ID=cid" "[ \"\$(cat \"$TMP/out\")\" = 'CONTAINER_ID=cid' ]"
 
-# 2. Host token only: it is not forwarded, and the user is warned.
+# 2. Host token only: it is the container's token (#309), passed through like
+# you-thon's containerEnv, and gh is logged in with it.
 reset_logs
 GH_TOKEN=hosttoken launch "$TMP/wt2" feature/two --worktree main || true
-assert_true "2: up sees an empty GH_TOKEN" "grep -q 'GH_TOKEN=\$' \"\$STUB_LOG_DIR/up.log\""
-assert_true "2: no gh auth login" "! grep -q 'gh auth login' \"\$STUB_LOG_DIR/docker.log\""
-assert_true "2: warns about the missing container token" "grep -q 'no CHOLOBOTS_CONTAINER_GH_TOKEN' \"$TMP/err\""
+assert_true "2: up sees the host token" "grep -q 'GH_TOKEN=hosttoken\$' \"\$STUB_LOG_DIR/up.log\""
+assert_true "2: gh auth login gets the host token on stdin" \
+    "grep -qF 'env -u GH_TOKEN gh auth login --hostname github.com --with-token <<stdin:hosttoken>>' \"\$STUB_LOG_DIR/docker.log\""
+assert_true "2: gh auth setup-git runs" "grep -qF 'exec -u vscode cid gh auth setup-git' \"\$STUB_LOG_DIR/docker.log\""
+assert_true "2: the host token is in no argv" \
+    "[ -z \"\$(grep -v 'gh auth login\\|login ghcr.io' \"\$STUB_LOG_DIR/docker.log\" | grep hosttoken)\" ]"
+assert_true "2: no warning" "! grep -q 'Warning: no' \"$TMP/err\""
 
-# 3. No token but an ssh-agent socket: it is mounted and configured as IdentityAgent.
+# 3. No token at all, even with an ssh-agent socket: the agent is never
+# forwarded (ssh can push but gh cannot open a PR), and the user is warned.
 reset_logs
 SOCK="$TMP/agent.sock"
 python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$SOCK"
 SSH_AUTH_SOCK="$SOCK" launch "$TMP/wt3" feature/three --worktree main || true
-assert_true "3: up mounts the agent socket" \
-    "grep -qF -- '--mount type=bind,source=$SOCK,target=/tmp/cholobots-ssh-agent.sock' \"\$STUB_LOG_DIR/up.log\""
-assert_true "3: ssh config uses IdentityAgent" "grep -qF 'IdentityAgent /tmp/cholobots-ssh-agent.sock' \"\$STUB_LOG_DIR/docker.log\""
+assert_true "3: up sees an empty GH_TOKEN" "grep -q 'GH_TOKEN=\$' \"\$STUB_LOG_DIR/up.log\""
+assert_true "3: the agent socket is not mounted" "! grep -qF 'ssh-agent' \"\$STUB_LOG_DIR/up.log\""
+assert_true "3: no ssh config is written" "! grep -qF 'IdentityAgent' \"\$STUB_LOG_DIR/docker.log\""
 assert_true "3: no gh auth login" "! grep -q 'gh auth login' \"\$STUB_LOG_DIR/docker.log\""
+assert_true "3: warns that neither token is set" \
+    "grep -q 'no CHOLOBOTS_CONTAINER_GH_TOKEN or GH_TOKEN' \"$TMP/err\""
 
-# 4. Clone mode: both remotes, HTTPS only with a token, marker file.
+# 4. Clone mode: both remotes on HTTPS (the token is the only credential), marker file.
 reset_logs
 CHOLOBOTS_CONTAINER_GH_TOKEN=ctoken launch "$TMP/clone-tok" main || true
 assert_true "4: origin is https with a token" \
@@ -156,10 +173,10 @@ assert_true "4: marker holds source and branch" \
     "grep -q '^source=' \"$TMP/clone-tok/.git/cholobots-managed-clone\" && grep -q '^branch=main\$' \"$TMP/clone-tok/.git/cholobots-managed-clone\""
 reset_logs
 launch "$TMP/clone-ssh" main || true
-assert_true "4: origin stays ssh without a token" \
-    "[ \"\$(git -C \"$TMP/clone-ssh\" remote get-url origin)\" = git@github.com:o/r.git ]"
-assert_true "4: upstream stays ssh without a token" \
-    "[ \"\$(git -C \"$TMP/clone-ssh\" remote get-url upstream)\" = git@github.com:MrsBohemian/Cholobots.git ]"
+assert_true "4: origin is https without a token too" \
+    "[ \"\$(git -C \"$TMP/clone-ssh\" remote get-url origin)\" = https://github.com/o/r.git ]"
+assert_true "4: upstream is https without a token too" \
+    "[ \"\$(git -C \"$TMP/clone-ssh\" remote get-url upstream)\" = https://github.com/MrsBohemian/Cholobots.git ]"
 
 # 5. A main checkout is refused before `devcontainer up`.
 reset_logs
@@ -259,6 +276,42 @@ assert_true "9: clone launch leaves the source repo's config free of identity" \
     "! git -C \"$SANDBOX\" config --local --get user.name"
 assert_true "9: clone launch writes the identity into the clone's own config" \
     "[ \"\$(git -C \"$TMP/clone9\" config --local --get user.name)\" = 'Host Person' ]"
+
+# 10. --require-push-access (the orchestrators): any failed step is a hard
+# failure, exit 4, before an agent could start; without the flag it warns.
+reset_logs
+EXIT_10=0
+CHOLOBOTS_CONTAINER_GH_TOKEN=ctoken launch "$TMP/wt10" feature/ten --worktree main --require-push-access || EXIT_10=$?
+assert_true "10: passes when gh and git can push" "[ \"$EXIT_10\" -eq 0 ]"
+assert_true "10: checks gh auth status as the skills call gh" \
+    "grep -qF 'exec -u vscode cid env -u GH_TOKEN gh auth status' \"\$STUB_LOG_DIR/docker.log\""
+assert_true "10: asks GitHub for push permission as the skills call gh" \
+    "grep -qF 'cid env -u GH_TOKEN gh api repos/MrsBohemian/Cholobots --jq .permissions.push' \"\$STUB_LOG_DIR/docker.log\""
+assert_true "10: dry-runs a push to upstream from the workspace" \
+    "grep -qE 'exec -u vscode -w /workspaces/wt10 cid git push --dry-run upstream HEAD:refs/heads/' \"\$STUB_LOG_DIR/docker.log\""
+assert_true "10: stdout is still exactly CONTAINER_ID=cid" "[ \"\$(cat \"$TMP/out\")\" = 'CONTAINER_ID=cid' ]"
+
+require_fails() { # name, env assignments...; asserts exit 4 and a reason on stderr
+    local name="$1" rc=0
+    shift
+    reset_logs
+    env "$@" "$LAUNCH" "$TMP/wt10" feature/ten --worktree main --require-push-access \
+        >"$TMP/out" 2>"$TMP/err" </dev/null || rc=$?
+    assert_true "10: $name exits 4" "[ \"$rc\" -eq 4 ]"
+    assert_true "10: $name names the push access failure" "grep -q 'no GitHub push access' \"$TMP/err\""
+    assert_true "10: $name prints no token" "! grep -q ctoken \"$TMP/err\" \"$TMP/out\""
+}
+require_fails "no token" SSH_AUTH_SOCK="$SOCK"
+require_fails "a failed gh login" CHOLOBOTS_CONTAINER_GH_TOKEN=ctoken STUB_EXEC_FAIL="gh auth login"
+require_fails "a failed gh auth status" CHOLOBOTS_CONTAINER_GH_TOKEN=ctoken STUB_EXEC_FAIL="gh auth status"
+require_fails "a token without push permission" CHOLOBOTS_CONTAINER_GH_TOKEN=ctoken STUB_GH_PUSH=false
+require_fails "a failed dry-run push" CHOLOBOTS_CONTAINER_GH_TOKEN=ctoken STUB_EXEC_FAIL="git push --dry-run"
+
+reset_logs
+EXIT_10W=0
+CHOLOBOTS_CONTAINER_GH_TOKEN=ctoken STUB_EXEC_FAIL="gh auth login" launch "$TMP/wt10" feature/ten --worktree main || EXIT_10W=$?
+assert_true "10: without the flag a failed login only warns" "[ \"$EXIT_10W\" -eq 0 ] && grep -q 'Warning: could not log gh in' \"$TMP/err\""
+assert_true "10: without the flag nothing is dry-run pushed" "! grep -q 'git push --dry-run' \"\$STUB_LOG_DIR/docker.log\""
 
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="

@@ -763,6 +763,104 @@ def detect_transient_exit(log_file, now=None):
     return True, format_utc(not_before)
 
 
+# Exit status of a run that stopped launching because the containers could
+# not push (#309). The state file stays `running`, so a re-invocation resumes.
+PUSH_ACCESS_EXIT = 3
+PUSH_ACCESS_HINT = (
+    "Export a token with push access to the repo as CHOLOBOTS_CONTAINER_GH_TOKEN or "
+    "GH_TOKEN (direnv, dev-env vault), or re-invoke with --worktrees."
+)
+
+
+def container_github_token(env):
+    """The token launch.sh passes into a container: CHOLOBOTS_CONTAINER_GH_TOKEN,
+    else the host GH_TOKEN. Returns (token, variable name) or (None, None)."""
+    for name in ("CHOLOBOTS_CONTAINER_GH_TOKEN", "GH_TOKEN"):
+        token = (env.get(name) or "").strip()
+        if token:
+            return token, name
+    return None, None
+
+
+def container_push_access_problem(env=None, run=subprocess.run, repo=None):
+    """Return None when the container token can push to the repo, else a one-line reason.
+
+    Asks GitHub (`gh api repos/<repo> --jq .permissions.push`) with the token
+    in gh's environment, so an expired, revoked or read-only token fails here,
+    before any clone exists. An ssh-agent never counts: ssh can push, but gh
+    needs a token to open the PR. The token is never logged.
+    """
+    env = os.environ if env is None else env
+    repo = repo or GH_REPO
+    token, name = container_github_token(env)
+    if not token:
+        return "neither CHOLOBOTS_CONTAINER_GH_TOKEN nor GH_TOKEN is set"
+    child_env = {**env, "GH_TOKEN": token}
+    try:
+        result = run(
+            ["gh", "api", f"repos/{repo}", "--jq", ".permissions.push"],
+            env=child_env, capture_output=True, text=True, timeout=30,
+        )
+    except FileNotFoundError:
+        return "gh is not installed, so the token's push access cannot be checked"
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return f"GitHub could not be asked about {name}'s access ({type(exc).__name__})"
+    if result.returncode != 0:
+        first = ((result.stderr or "").strip().splitlines() or [f"gh exit {result.returncode}"])[0]
+        first = first.replace(token, "***")
+        return f"GitHub rejected {name} (expired, revoked or no access to {repo}): {first}"
+    if (result.stdout or "").strip() != "true":
+        return f"{name} has no push access to {repo}"
+    return None
+
+
+# launch.sh's exit status when --require-push-access finds the container
+# cannot push.
+LAUNCH_NO_PUSH_ACCESS_EXIT = 4
+
+
+def launch_failure_reason(returncode):
+    """The LAUNCH_FAIL reason for a non-zero launch.sh exit."""
+    if returncode == LAUNCH_NO_PUSH_ACCESS_EXIT:
+        return "no GitHub push access inside the container"
+    return "devcontainer launch failed"
+
+
+class PushAccessGateMixin:
+    """Checks container push access once, right before the first launch.
+
+    Needs `push_access_check` (a callable returning a reason or None; None
+    disables the check, as for a dry run) and `push_access_problem`. A resume
+    that only collects finished items never launches, so never checks. On a
+    failure nothing more launches, running items finish, and run() exits
+    PUSH_ACCESS_EXIT with the state file still `running`.
+    """
+
+    push_access_check = None
+    push_access_problem = None
+    _push_access_verified = False
+
+    def _launches_blocked(self):
+        if self.push_access_problem:
+            return True
+        if self._push_access_verified or self.push_access_check is None:
+            return False
+        problem = self.push_access_check()
+        if problem:
+            self.push_access_problem = problem
+            log(f"ERROR: containers would have no GitHub push access: {problem}. "
+                f"{PUSH_ACCESS_HINT} Nothing more is launched.")
+            emit(f"PUSH_ACCESS_FAIL:{problem}")
+            return True
+        self._push_access_verified = True
+        return False
+
+    def _exit_if_push_blocked(self, done_line):
+        if self.push_access_problem:
+            emit(done_line)
+            sys.exit(PUSH_ACCESS_EXIT)
+
+
 class HostRepoBaseMixin:
     """Resolve a base branch in the host repo before launch.sh clones from it.
 
@@ -887,13 +985,15 @@ class HostRepoBaseMixin:
         return True
 
 
-class Orchestrator(HostRepoBaseMixin):
+class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
     """Main orchestrator state machine."""
 
     def __init__(self, epic_ref, concurrency, stories_file, script_dir, state_dir, base_branch,
-                 repo_root=None, dry_run=False):
+                 repo_root=None, dry_run=False, push_access_check=None):
         self.epic_ref = epic_ref
         self.dry_run = dry_run
+        # main() passes container_push_access_problem for a real run.
+        self.push_access_check = push_access_check
         self.concurrency = concurrency
         self.stories_file = stories_file
         self.script_dir = Path(script_dir)
@@ -1873,8 +1973,11 @@ class Orchestrator(HostRepoBaseMixin):
         can take well over 10 minutes.
         """
         try:
+            # A real run fails the launch when the container cannot push
+            # (#309); a dry run never pushes.
+            require = () if self.dry_run else ("--require-push-access",)
             launch_out, launch_rc = self._run_script(
-                "launch.sh", clone_path, base, timeout=self.launch_timeout, ref=ref,
+                "launch.sh", clone_path, base, *require, timeout=self.launch_timeout, ref=ref,
             )
         except subprocess.TimeoutExpired:
             log(f"Launch timed out for story {ref} after {self.launch_timeout}s")
@@ -1885,7 +1988,7 @@ class Orchestrator(HostRepoBaseMixin):
 
         if launch_rc != 0:
             log(f"Launch failed for story {ref}: exit code {launch_rc}")
-            return None, "devcontainer launch failed"
+            return None, launch_failure_reason(launch_rc)
 
         for line in launch_out.split("\n"):
             if line.startswith("CONTAINER_ID="):
@@ -2188,7 +2291,7 @@ class Orchestrator(HostRepoBaseMixin):
                 break
 
             next_ref = self.sm.next_queued_ref(now)
-            if next_ref is None:
+            if next_ref is None or self._launches_blocked():
                 break
 
             # A launch that fails fast requeues its ref from the worker thread
@@ -2215,11 +2318,12 @@ class Orchestrator(HostRepoBaseMixin):
             emit(f"SLOT_FILLED:{active}:{queued}")
 
     def is_done(self):
-        """Check if all stories have reached a terminal state."""
+        """Check if all stories have reached a terminal state, or no more can
+        launch because the containers could not push."""
         active = self.sm.count_status("active")
         queued = self.sm.count_status("queued")
         launching = self.sm.count_status("launching")
-        return active == 0 and queued == 0 and launching == 0
+        return active == 0 and launching == 0 and (queued == 0 or bool(self.push_access_problem))
 
     def run(self):
         """Main orchestration loop."""
@@ -2247,13 +2351,18 @@ class Orchestrator(HostRepoBaseMixin):
         # Ensure all containers are stopped before declaring completion
         self._final_cleanup()
 
-        # Finalize
-        self.sm.set_phase("complete")
         complete = self.sm.count_status("complete")
         escalated = self.sm.count_status("escalated")
         errors = self.sm.count_status("error")
         skipped = self.sm.count_status("skipped")
-        emit(f"DONE:{complete}:{escalated}:{errors}:{skipped}")
+        done_line = f"DONE:{complete}:{escalated}:{errors}:{skipped}"
+        # Queued stories stay queued and the phase `running`, so a re-invocation
+        # with a working token resumes them.
+        self._exit_if_push_blocked(done_line)
+
+        # Finalize
+        self.sm.set_phase("complete")
+        emit(done_line)
 
 
 def main():
@@ -2292,9 +2401,11 @@ def main():
     base_branch = os.environ.get("BASE_BRANCH", "main")
     repo_root = os.environ.get("ORCHESTRATE_REPO_ROOT")
 
+    # A dry run launches containers but never pushes, so it needs no credential.
     orchestrator = Orchestrator(
         epic_ref, concurrency, stories_file, script_dir, state_dir, base_branch,
         repo_root=repo_root, dry_run=dry_run,
+        push_access_check=None if dry_run else container_push_access_problem,
     )
     try:
         orchestrator.run()

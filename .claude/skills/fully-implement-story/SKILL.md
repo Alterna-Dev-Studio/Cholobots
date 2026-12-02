@@ -77,6 +77,14 @@ Run once, before anything else: `python3 scripts/taiga_project_setup.py --check`
 - Exit 2: the project lacks statuses, priorities or tags this pipeline uses. Do not write a state file or touch Taiga. Print the missing list and `Run: (eval "$(dv export project/taiga-growthgarage-jonroberts)" && python3 scripts/taiga_project_setup.py --apply)` for Jon, and stop.
 - Any other exit: report the error and stop.
 
+## Step 0c: GitHub push-access preflight
+
+Run once, after Step 0b and before any implementation work: this story ends in a pushed branch and a PR, so find out now, not after the work is done, whether that is possible (#309). Each check is its own Bash call; never print a token.
+1. `env -u GH_TOKEN gh api repos/MrsBohemian/Cholobots --jq .permissions.push` must print `true`.
+2. `git push --dry-run upstream HEAD:refs/heads/cholobots-push-probe` from the checkout you were started in must exit 0 (a dry run creates nothing).
+
+If either fails, `escalate("no GitHub push access: <which check failed and its first error line>")` right away (on a fresh run step 1 of escalate creates the state file with just `storyRef`, `phase`, `escalated` and `escalationReason`; there is no worktree or stack yet) and STOP. In a devcontainer the token comes from the host (`CHOLOBOTS_CONTAINER_GH_TOKEN`, else `GH_TOKEN`); `launch.sh --require-push-access` already checked it, so a failure here means the credential changed since the launch.
+
 ## Step 1: Validate and initialize
 
 **Resume check: do this before anything else in Step 1.** You are resuming when `--resume` is present, or when `/tmp/fully-implement-<ref>.json` already exists with a non-terminal `phase`. The story is already `In progress` with work on disk: do not start over, and do not ask; resume.
