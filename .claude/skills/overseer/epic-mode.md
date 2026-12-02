@@ -57,13 +57,9 @@ fall-through entirely. Everything here is ref-based; no internal id is needed.
    **and** with no prior epic-run history is recorded `external-complete`, counts as
    dependency-satisfying, and never enters Steps 2–6. A row this epic's own run already completed
    keeps status `complete` along with its `prNumber`, `featureBranch`, and `baseBranch`. An
-   `external-complete` row still needs its own `prNumber`/`featureBranch` recorded — a dependent's
-   base-selection rule (`batch-loop.md`) may need this prerequisite's branch if its PR turns out
-   unmerged: look for a `taiga-comment.sh`-posted `PR: .../pull/<n>` comment on the story, or
-   `env -u GH_TOKEN gh pr list --repo MrsBohemian/Cholobots --search "<ref> in:title" --state all`,
-   then `env -u GH_TOKEN gh pr view <n> --repo MrsBohemian/Cholobots --json
-   headRefName,baseRefName,mergedAt` for the branch and merge state. No PR found (a no-PR story)
-   is normal — leave both `null` per **Known limitations**.
+   `external-complete` row's `prNumber`/`featureBranch` come from `batch-loop.md`'s **Prerequisite PR
+   lookup**, run here for every such row; a no-PR story keeps both `null` and counts as merged for
+   base selection.
 4. Parse the epic description on stdin via heredoc: `python3 scripts/lib/parse_roadmap.py -` in
    **legacy bare-int mode** — do **not** pass `--default-namespace` (that is `routing.md` Step 1a's
    wiki mode, a separate and incompatible grammar). Never bare `python3`, never `python3 -c`.
@@ -146,7 +142,9 @@ to persisting `paused` and stopping-and-reporting.
 ## E5: Report
 
 A per-story outcome table — including `external-complete` rows and rows flagged "no diagram node" —
-plus any E1 fallback announcement. If the state file was lost mid-run, list the epic's open PRs (with their
+plus any E1 fallback announcement, each no-PR upstream treated as merged ("#<ref>: no PR found,
+treated as merged; dependents based on main"), and each hold the **Prerequisite PR lookup** set in
+`blockedOn`. If the state file was lost mid-run, list the epic's open PRs (with their
 live `baseRefName`) for manual review rather than claiming the state is unrecoverable — stacked-PR
 base branches read back straight from GitHub. List every `filedItems` entry and the `spawnCount`.
 A story closes on evidence ([`run-discipline.md`](run-discipline.md)); the epic's own status is
@@ -160,7 +158,7 @@ loses the E0 sentinel and every in-flight worker relay.
 
 `batch-loop.md`'s **Resume and the ownership guard** section applies verbatim, with
 `~/.local/state/overseer/cholobots-epic-<ref>.json` as the batch file and the epic ref as the batch resume ref. On
-resume, **reconcile first**: re-enumerate the epic's stories, re-fetch live statuses, and re-parse
+resume, **reconcile first**: re-enumerate the epic's stories, re-fetch live statuses, re-run E1 step 3's **Prerequisite PR lookup** for every `external-complete` row, and re-parse
 the epic description's diagram. Re-run E0.5 as well — an `implement-epic` or `fully-implement-story`
 run may have started while this one was paused.
 
@@ -168,7 +166,8 @@ run may have started while this one was paused.
 
 **No-PR stories.** `implement-story` always opens a PR, so dependency satisfaction is by Taiga status
 alone — a pure decision/research story still needs its status moved to Ready for review / Done by
-hand before its dependents unblock. There is no special no-PR mode.
+hand before its dependents unblock. There is no special no-PR mode. Once moved by hand, such a story has no PR for the lookup to find,
+so its dependents are based on `main` (`batch-loop.md` **Base selection**).
 
 **Cost under `overseer-conductor`.** Two human gates (Gate A, Gate B) per story × N stories means
 **2N stop-and-report run terminations** on the delegated path. The epic's "no epic-level start gate,
