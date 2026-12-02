@@ -613,12 +613,18 @@ stop_heartbeat() {
         # orphan and keeps running for up to its own sleep duration. Because
         # the heartbeat is launched under `setsid` below, $HEARTBEAT_PID is
         # that process group's leader, so signaling the negative pid targets
-        # the whole group (subshell + its sleep child) at once. An orphaned
-        # sleep here is not just a stray process: it inherited this script's
-        # stdout/stderr unredirected, so a caller capturing this script's
-        # output via command substitution would block until that orphan's
-        # own sleep finally elapses, long after this script has exited.
+        # the whole group (subshell + its sleep child) at once.
+        #
+        # The group kill misses a heartbeat that has not reached setsid()
+        # yet (a slow exec of the setsid binary): no group with that id
+        # exists, the kill fails with ESRCH, and the child then becomes the
+        # heartbeat loop, which only exits once this process is gone. The
+        # direct pid kill below reaches it either way; without it the `wait`
+        # blocks forever. A `sleep` such a heartbeat may leave behind cannot
+        # hold a caller's command substitution open, because the heartbeat
+        # is launched with its stdout/stderr redirected to /dev/null.
         kill -- "-$HEARTBEAT_PID" 2>/dev/null || true
+        kill "$HEARTBEAT_PID" 2>/dev/null || true
         wait "$HEARTBEAT_PID" 2>/dev/null || true
         HEARTBEAT_PID=""
     fi
@@ -660,7 +666,10 @@ trap cleanup EXIT
 # Launched under `setsid` so it (and the `sleep` child its loop spawns) form
 # their own process group, letting stop_heartbeat signal that whole group at
 # once instead of only the subshell — see the comment there for why a plain
-# `kill` on the bare subshell is not enough.
+# `kill` on the bare subshell is not enough. Its output goes to /dev/null so
+# that no process left in its group (an orphaned `sleep`) inherits this
+# script's stdout/stderr and keeps a caller's `$(...)` blocked after this
+# script has exited.
 # `touch -c` is load-bearing: a bare `touch` *creates* a missing path, so if a
 # sibling watcher reclaimed this claim (rm -rf "$JOBDIR") while setup was still
 # under way, the next tick would put a regular *file* back at the job-dir path
@@ -681,7 +690,7 @@ setsid bash -c '
         [[ -d "$3" ]] || exit 0
         touch -c "$3" 2>/dev/null || exit 0
     done
-' _ "$$" "$HEARTBEAT_PERIOD" "$JOBDIR" &
+' _ "$$" "$HEARTBEAT_PERIOD" "$JOBDIR" >/dev/null 2>&1 &
 HEARTBEAT_PID=$!
 
 git fetch "$CODEX_REVIEW_REMOTE" "$BASE_REF" "refs/pull/$PR/head" >/dev/null 2>&1 || {

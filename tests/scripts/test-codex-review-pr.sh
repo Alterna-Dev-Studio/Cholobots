@@ -220,6 +220,22 @@ MOCKSCRIPT
     chmod +x "$MOCK_DIR/git"
 }
 
+# Installs a mock `setsid` in MOCK_DIR that sleeps $1 seconds and then execs
+# the real one in place (same pid), reproducing a runner that is slow to
+# start the heartbeat: stop_heartbeat then runs before setsid() has made the
+# heartbeat a process-group leader. Resolves the real setsid before MOCK_DIR
+# is on PATH, as setup_mock_git_fetch_delay does for git.
+setup_mock_setsid_delay() {
+    local sleep_seconds="$1" real_setsid
+    real_setsid="$(command -v setsid)"
+    cat > "$MOCK_DIR/setsid" << MOCKSCRIPT
+#!/usr/bin/env bash
+sleep "$sleep_seconds"
+exec "$real_setsid" "\$@"
+MOCKSCRIPT
+    chmod +x "$MOCK_DIR/setsid"
+}
+
 # Wrap the native review shape read from stdin under the "review" key the
 # script's prompt demands, then hand it to the mock codex.
 write_codex_review_output() {
@@ -263,9 +279,16 @@ setup_repo() {
     git -C "$REPO_DIR" update-ref refs/pull/42/head feature/example
 }
 
+# A timed-out invocation names itself on stderr: under `set -e` the caller's
+# `output=$(... run_review)` otherwise ends the suite with a bare exit code.
 run_review() {
+    local rc=0
     PATH="$MOCK_DIR:$PATH" MOCK_DIR="$MOCK_DIR" CODEX_REVIEW_STATE_DIR="$MOCK_DIR/state" \
-        timeout "$INVOCATION_TIMEOUT" bash "$SCRIPT" 42 "$@"
+        timeout "$INVOCATION_TIMEOUT" bash "$SCRIPT" 42 "$@" || rc=$?
+    if [[ "$rc" -eq 124 ]]; then
+        echo -e "${RED}✗ run_review timed out after ${INVOCATION_TIMEOUT}s${NC}" >&2
+    fi
+    return "$rc"
 }
 
 # --- Test 1: cap reached ---
@@ -381,6 +404,28 @@ if [[ "$output" == *"REVIEW_POSTED:1/3:2:0"* ]]; then
     pass "last line REVIEW_POSTED:1/3:2:0"
 else
     fail "Expected REVIEW_POSTED:1/3:2:0, got: $output"
+fi
+cleanup; MOCK_DIR=""; REPO_DIR=""
+
+# --- A heartbeat slow to reach setsid() must not hang the owner (bug #369) ---
+info "Test: a heartbeat slow to reach setsid does not hang the owner"
+setup_repo
+setup_mock_gh
+setup_mock_setsid_delay 1
+# 30s is a ceiling on a run that takes ~2s, kept well under
+# $INVOCATION_TIMEOUT so a regression fails here in seconds with a message.
+rc=0
+output=$(cd "$REPO_DIR" && PATH="$MOCK_DIR:$PATH" MOCK_DIR="$MOCK_DIR" CODEX_REVIEW_STATE_DIR="$MOCK_DIR/state" \
+    timeout 30 bash "$SCRIPT" 42) || rc=$?
+if [[ "$rc" -eq 124 ]]; then
+    fail "owner hung in stop_heartbeat: invocation timed out"
+else
+    pass "owner did not hang waiting for a heartbeat that had not reached setsid"
+fi
+if [[ "$output" == *"REVIEW_POSTED:1/3:0:0"* ]]; then
+    pass "review completes with REVIEW_POSTED:1/3:0:0"
+else
+    fail "Expected REVIEW_POSTED:1/3:0:0, got: $output"
 fi
 cleanup; MOCK_DIR=""; REPO_DIR=""
 
