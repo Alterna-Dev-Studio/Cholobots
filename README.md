@@ -97,7 +97,7 @@ If a reset fails on a seed statement, the seed has drifted from the migrations: 
 
 ### Linking to the hosted project (owner only)
 
-Owner only, once per machine. `supabase login` stores the access token in the CLI's own home-directory or keychain storage (or export `SUPABASE_ACCESS_TOKEN` through direnv); it never goes in the repo. Then `supabase link --project-ref <hosted project ref>` (it prompts for the database password). The link state lives in `supabase/.temp/`, which is git-ignored. Do not run `supabase db push` or any other write against the hosted project; migrations reach it only through the gated workflow in [docs/database-migrations.md](docs/database-migrations.md).
+Owner only, once per machine. `supabase login` stores the access token in the CLI's own home-directory or keychain storage (or export `SUPABASE_ACCESS_TOKEN` through direnv); it never goes in the repo. Then `supabase link --project-ref <hosted project ref>`; with CLI 2.121.0 the access token is enough, since the CLI uses a temporary login role and needs no database password. The link state lives in `supabase/.temp/`, which is git-ignored. Do not run `supabase db push` or any other write against the hosted project outside the go-live checklist; migrations reach it only through the gated workflow in [docs/database-migrations.md](docs/database-migrations.md).
 
 ## Running the bot
 
@@ -146,7 +146,7 @@ Issues, stories and epics live in the Taiga project `cholo-bots` (id 39) at <htt
 
 **Secrets stay out of the repo.** `.env`, `.envrc` and `.envrc.local` are git-ignored; never commit any of them. The bot's variables live in `.env`, which wins over anything your shell or direnv exports. A [direnv](https://direnv.net/) `.envrc` is for shell-only variables, such as the `TAIGA_*` credentials the pipeline scripts read: it can `dotenv_if_exists .env.local` or export from an encrypted store (Growth Garage collaborators use a SOPS/age vault, see [scripts/README.md](scripts/README.md#credentials) for the exact lines), so nothing secret is written to disk in plaintext inside the checkout. Run `direnv allow` after creating or changing it.
 
-**Schema changes.** Never edit the database schema in the Supabase dashboard or SQL editor. Every change is a new file under `supabase/migrations/` (`supabase migration new <name>`) reviewed in a PR; the production push is gated off. See [docs/database-migrations.md](docs/database-migrations.md).
+**Schema changes.** Never edit the database schema in the Supabase dashboard or SQL editor. Every change is a new file under `supabase/migrations/` (`supabase migration new <name>`) reviewed in a PR; the production push runs through a gated workflow that Jon approves. See [docs/database-migrations.md](docs/database-migrations.md).
 
 **Claude Code and Codex.** `CLAUDE.md` holds the architecture notes a session needs; Codex reads it through the `AGENTS.md` symlink. To let Claude read and update Taiga from this checkout, register the Taiga MCP server at project scope so it targets the Growth Garage instance rather than any personal default:
 
