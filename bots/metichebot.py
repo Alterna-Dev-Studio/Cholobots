@@ -76,6 +76,7 @@ for collaborative trades work and guild-style coordination.
 """
 
 import asyncio
+import copy
 import json
 import os
 import re
@@ -91,6 +92,7 @@ import discord
 from discord.ext import commands
 from supabase import Client, PostgrestAPIResponse, create_client
 
+from bots.errors import is_delivery_error, listener_failure_reply, log_failure, mark_persisted, new_ref, safe_send
 from db.database import (
     now_iso,
     insert_metiche_weekly,
@@ -208,6 +210,10 @@ class TimeSession:
     crudo_project_name: Optional[str] = None
     crudo_task_id: Optional[str] = None
     crudo_task_name: Optional[str] = None
+
+    # Crudo labor rows written for this session; a listener compares it to its snapshot so a step
+    # that failed after a labor row landed is not rewound (a resend would write the row twice).
+    labor_writes: int = 0
 
 
 @dataclass
@@ -800,11 +806,13 @@ async def record_time_block(
     source: str,
     extra: Optional[Dict[str, Any]] = None,
     task_scoped: bool = True,
+    labor_errors: Optional[List[Exception]] = None,
 ) -> Dict[str, Any]:
     """Close the segment since session.last_timestamp: append the block, write Crudo labor, advance the marker.
 
     task_scoped=False writes the labor row against the linked project with no task, so time that
     was not spent on the planned task (drift) does not count toward that task's minutes.
+    A failed labor write is printed and, when labor_errors is given, appended to it so the caller can warn.
     """
     duration = max(0, int((now - parse_iso(session.last_timestamp)).total_seconds() // 60))
     block: Dict[str, Any] = {
@@ -841,8 +849,11 @@ async def record_time_block(
                 source=f"metiche:{source}",
                 notes=activity,
             )
+            session.labor_writes += 1
         except Exception as exc:
             print(f"[CRUDO LABOR ERROR] {type(exc).__name__}: {exc}", flush=True)
+            if labor_errors is not None:
+                labor_errors.append(exc)
     return block
 
 
@@ -2328,6 +2339,8 @@ def register_metiche(bot: commands.Bot):
             return None
 
         now = local_now()
+        labor_errors: List[Exception] = []
+        labor_writes_before = session.labor_writes
         # Every segment closed while drifting is project time, not time on the planned task.
         block = await record_time_block(
             session,
@@ -2335,34 +2348,53 @@ def register_metiche(bot: commands.Bot):
             activity_text,
             source,
             task_scoped=task_scoped and session.current_state != "drift",
+            labor_errors=labor_errors,
         )
         duration = block["duration_minutes"]
+        labor_saved = session.labor_writes != labor_writes_before
+        labor_ref = None
+        if labor_errors:
+            labor_ref = new_ref()
+            log_failure(
+                labor_ref, "metichebot crudo labor entry", ctx.author, ctx.author.id,
+                ctx.channel, labor_errors[0], kind="LISTENER ERROR",
+            )
+        try:
+            # SQLite write and the urllib dashboard push block; keep them off the event loop.
+            await asyncio.to_thread(insert_metiche_checkin, {
+                "ts": now_iso(),
+                "discord_user": str(ctx.author),
+                "channel_id": str(ctx.channel.id),
+                "week_of": week_of_monday(local_now()),
+                "category": RAW_TIME_LABEL,
+                "task": activity_text,
+                "energy": None,
+            })
 
-        # SQLite write and the urllib dashboard push block; keep them off the event loop.
-        await asyncio.to_thread(insert_metiche_checkin, {
-            "ts": now_iso(),
-            "discord_user": str(ctx.author),
-            "channel_id": str(ctx.channel.id),
-            "week_of": week_of_monday(local_now()),
-            "category": RAW_TIME_LABEL,
-            "task": activity_text,
-            "energy": None,
-        })
+            push_result = await asyncio.to_thread(
+                metiche.push_task_summary_json, build_raw_time_payload(session)
+            )
 
-        push_result = await asyncio.to_thread(
-            metiche.push_task_summary_json, build_raw_time_payload(session)
-        )
-
-        msg = (
-            f"⏱️ Logged {minutes_to_label(duration)} on {session.active_task or 'unassigned focus'}\n"
-            f"Update: {activity_text}\n"
-            f"Total accounted today: {build_raw_time_payload(session)['total_label']}"
-        )
+            msg = (
+                f"⏱️ Logged {minutes_to_label(duration)} on {session.active_task or 'unassigned focus'}\n"
+                f"Update: {activity_text}\n"
+                f"Total accounted today: {build_raw_time_payload(session)['total_label']}"
+            )
                 
-        if not push_result.get("ok"):
-            msg += f"\nSaved, but dashboard push failed: {push_result.get('reason')}"
+            if labor_ref:
+                msg += (
+                    "\n⚠️ The time is logged here, but it did not reach Crudobot's labor entries. "
+                    f"Tell Jon so it gets added: ref `{labor_ref}`"
+                )
+
+            if not push_result.get("ok"):
+                msg += f"\nSaved, but dashboard push failed: {push_result.get('reason')}"
             
-        await ctx.send(msg)
+            await ctx.send(msg)
+        except Exception as exc:
+            if labor_saved:
+                mark_persisted(exc)
+            raise
         return block
 
     async def show_active_day(ctx: commands.Context, session: TimeSession):
@@ -4081,15 +4113,26 @@ def register_metiche(bot: commands.Bot):
             
         if message.author.id in mdice_waiting:
 
-            pending = mdice_waiting.pop(message.author.id)
+            pending = mdice_waiting[message.author.id]
 
-            save_mdice_entry(
-                person=pending["person"],
-                statement=pending["statement"],
-                reason=message.content,
-                discord_user_id=message.author.id,
-                channel_id=message.channel.id,
-            )
+            try:
+                save_mdice_entry(
+                    person=pending["person"],
+                    statement=pending["statement"],
+                    reason=message.content,
+                    discord_user_id=message.author.id,
+                    channel_id=message.channel.id,
+                )
+            except Exception as exc:
+                ref = new_ref()
+                log_failure(
+                    ref, "metichebot mdice reason", message.author, message.author.id,
+                    message.channel, exc, kind="LISTENER ERROR",
+                )
+                await safe_send(message.channel, listener_failure_reply("metiche_mdice", ref), ref)
+                return
+
+            mdice_waiting.pop(message.author.id, None)
 
             await message.channel.send(
                 f"📝 Logged reprogramming entry for {pending['person']}."
@@ -4111,8 +4154,25 @@ def register_metiche(bot: commands.Bot):
         ctx = await bot.get_context(message)
 
         if session and session.setup_complete:
-            handled = await handle_active_day_command(ctx, message.content)
-            if handled:
-                return
-            await log_raw_time_block(ctx, message.content, source="active_day")
+            snapshot = copy.deepcopy(session)
+            try:
+                handled = await handle_active_day_command(ctx, message.content)
+                if handled:
+                    return
+                await log_raw_time_block(ctx, message.content, source="active_day")
+            except Exception as exc:
+                # A Crudo labor row written during this step (a drift, a pause, a time block) stays written,
+                # so rewinding the session would let a resend log the same time twice.
+                if session.labor_writes != snapshot.labor_writes:
+                    mark_persisted(exc)
+                # A failed Discord reply comes after labor and check-in were written; keep that accounting.
+                if not is_delivery_error(exc):
+                    vars(session).update(vars(snapshot))
+                ref = new_ref()
+                log_failure(
+                    ref, "metichebot time block", message.author, message.author.id,
+                    message.channel, exc, kind="LISTENER ERROR",
+                )
+                flow = "metiche_time_saved" if getattr(exc, "work_persisted", False) else "metiche_time"
+                await safe_send(message.channel, listener_failure_reply(flow, ref), ref)
             return
