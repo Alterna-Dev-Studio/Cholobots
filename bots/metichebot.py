@@ -1469,6 +1469,7 @@ def save_important_items(
     discord_user: str,
     channel_id: str,
     items: List[str],
+    status: str = "open",
 ):
     if supabase is None:
         return {"ok": False, "reason": "Supabase not configured"}
@@ -1479,7 +1480,7 @@ def save_important_items(
             "discord_user": discord_user,
             "channel_id": channel_id,
             "item": item,
-            "status": "open",
+            "status": status,
         }
         for item in items
         if item.strip()
@@ -2391,6 +2392,64 @@ def parse_braindump_categories(response: str, items: List[str]) -> Dict[str, Lis
 
     return buckets
     
+def save_braindump(
+    ctx: commands.Context,
+    person: str,
+    buckets: Dict[str, List[str]],
+    week: str,
+    execution: FinancialExecution,
+    calendar_json: Dict[str, Any],
+    quarterly_goals: List[str],
+    yearly_goals: List[str],
+) -> Tuple[int, str]:
+    """Persist a sorted !mbraindump; returns how many today items were new and the day week items went to."""
+    save_important_items(
+        person=person,
+        discord_user=str(ctx.author),
+        channel_id=str(ctx.channel.id),
+        items=buckets["important"],
+    )
+    save_important_items(
+        person=person,
+        discord_user=str(ctx.author),
+        channel_id=str(ctx.channel.id),
+        items=buckets["hold"],
+        status="held",
+    )
+
+    date_key = today_iso()
+    merged_today = normalize_daily_items(load_daily_tasks(person, date_key))
+    seen_today = {normalize_task(task.get("text", "")) for task in merged_today}
+    added_today = 0
+    for item in buckets["today"]:
+        normalized = normalize_task(item)
+        if normalized and normalized not in seen_today:
+            merged_today.append({"text": item, "done": False, "source": "mbraindump"})
+            seen_today.add(normalized)
+            added_today += 1
+
+    if added_today:
+        replace_daily_tasks(person, date_key, merged_today)
+
+    # "This week" has no day yet: park it on the week's last day so it shows in !mschedule.
+    week_end = (datetime.fromisoformat(week) + timedelta(days=6)).date().isoformat()
+    if buckets["week"]:
+        week_tasks = [{"text": item, "done": False, "source": "mbraindump_week"} for item in buckets["week"]]
+        calendar_json[person] = merge_days(calendar_json.get(person, {}), {week_end: week_tasks})
+
+    save_weekly_snapshot(
+        ctx,
+        week,
+        execution,
+        calendar_json,
+        wants_bodydouble=False,
+        quarterly_goals=quarterly_goals,
+        yearly_goals=yearly_goals,
+    )
+
+    return added_today, week_end
+
+
 def register_metiche(bot: commands.Bot):
     global metiche_instance
     metiche_instance = MeticheManager(bot)
@@ -3841,41 +3900,39 @@ def register_metiche(bot: commands.Bot):
 
         person = get_person_from_discord(ctx.author.id)
 
-        save_important_items(
-            person=person,
-            discord_user=str(ctx.author),
-            channel_id=str(ctx.channel.id),
-            items=buckets["important"],
-        )    
-        
-        date_key = today_iso()
-        person = get_person_from_discord(ctx.author.id)
-        
-        today_tasks = [{"text": item, "done": False, "source": "mbraindump"} for item in buckets["today"]]
-        
-        existing_today = load_daily_tasks(person, date_key)
-        merged_today = normalize_daily_items(existing_today) + today_tasks
-        
-        replace_daily_tasks(person, date_key, merged_today)
-        save_weekly_snapshot(
-                ctx,
-                week,
-                execution,
-                calendar_json,
-                wants_bodydouble=False,
-                quarterly_goals=quarterly_goals,
-                yearly_goals=yearly_goals,
-                )
-        
+        added_today, week_end = await asyncio.to_thread(
+            save_braindump,
+            ctx,
+            person,
+            buckets,
+            week,
+            execution,
+            calendar_json,
+            quarterly_goals,
+            yearly_goals,
+        )
+
+        status_lines = []
         if buckets["today"]:
-            status = "Added today’s brain dump items to mtoday."
-        elif buckets["important"]:
-            status = (
-                "Saved the Important items as your persistent action plan. "
-                "Use `!mimportant` to review or update them."
+            skipped = len(buckets["today"]) - added_today
+            line = f"Added {added_today} item(s) to today's list."
+            if skipped:
+                line += f" {skipped} were already there."
+            status_lines.append(line)
+        if buckets["week"]:
+            week_end_label = datetime.fromisoformat(week_end).strftime("%A %Y-%m-%d")
+            status_lines.append(
+                f"This Week items are on your weekly schedule under {week_end_label}. "
+                "Move them to a day with `!mschedule`."
             )
-        else:
-            status = "Brain dump saved with no items added to mtoday."
+        if buckets["hold"]:
+            status_lines.append("Hold items are saved as held Important items.")
+        if buckets["important"]:
+            status_lines.append("Important items are saved as your persistent action plan.")
+        if buckets["hold"] or buckets["important"]:
+            status_lines.append("Use `!mimportant` to review or update them.")
+        if not status_lines:
+            status_lines.append("Nothing was sorted, so nothing was saved.")
 
         summary = (
             "🧠 Brain dump sorted.\n\n"
@@ -3883,22 +3940,12 @@ def register_metiche(bot: commands.Bot):
             f"This Week: {len(buckets['week'])}\n"
             f"Hold: {len(buckets['hold'])}\n"
             f"Important: {len(buckets['important'])}\n\n"
-            f"{status}\n\n"
-            "Do you want to launch today's work session now?\n"
-            "`yes` — continue into today's task accounting\n"
-            "`later` — stop here"
+            + "\n".join(status_lines)
+            + "\n\nReady to work? Run `!mtoday` to start today's session."
         )
 
         await ctx.send(summary)
 
-        launch_reply = (await bot.wait_for("message", check=check)).content.strip().lower()
-
-        if launch_reply not in {"yes", "y"}:
-            await ctx.send("Okay. Brain dump is held. Come back when you're ready.")
-            return
-
-        await ctx.send("Good. Next step is wiring this directly into the work session.")
-                  
     @bot.command(name="mtoday")
     async def mtoday(ctx: commands.Context):
         await stop_ping_schedules_off_loop(ctx.channel.id, get_person_from_discord(ctx.author.id))
