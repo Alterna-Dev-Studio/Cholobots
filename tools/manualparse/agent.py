@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import dataclasses
 import json
+import re
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -36,6 +38,7 @@ EXIT_STOPPED_WITH_DRAFT = 2
 EXIT_STOPPED_NO_DRAFT = 3
 
 Status = Literal["submitted", "turn_limit", "token_limit"]
+_SNAPSHOT_SUFFIX = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
 _REASONS = {"turn_limit": "turn limit", "token_limit": "token limit"}
 
 
@@ -61,6 +64,11 @@ class ChatModel(Protocol):
     def complete(
         self, messages: Sequence[ChatCompletionMessageParam], tools: Sequence[ChatCompletionFunctionToolParam]
     ) -> ModelReply: ...
+
+
+def is_requested_model(requested: str, answered: str) -> bool:
+    """True for the requested id or a dated snapshot of it (OpenAI answers `gpt-5-mini` as `gpt-5-mini-2025-08-07`)."""
+    return _SNAPSHOT_SUFFIX.sub("", answered) == requested
 
 
 @dataclass(frozen=True)
@@ -93,6 +101,9 @@ class _Usage:
     cached_tokens: int = 0
     costs: list[float] = field(default_factory=list)
     model: str | None = None
+    requested_model: str | None = None
+    fallback_models: list[str] = field(default_factory=list)
+    fallback_turns: int = 0
 
     def add(self, reply: ModelReply) -> None:
         self.prompt_tokens += reply.prompt_tokens
@@ -101,6 +112,16 @@ class _Usage:
         if reply.cost is not None:
             self.costs.append(reply.cost)
         self.model = reply.model or self.model
+        if self.requested_model and reply.model and not is_requested_model(self.requested_model, reply.model):
+            if not self.fallback_turns:
+                print(
+                    f"manualparse: warning: requested {self.requested_model} but {reply.model} answered turn "
+                    f"{len(self.turns) + 1}; review.md counts the fallback turns",
+                    file=sys.stderr,
+                )
+            self.fallback_turns += 1
+            if reply.model not in self.fallback_models:
+                self.fallback_models.append(reply.model)
         self.turns.append(
             {
                 "turn": len(self.turns) + 1,
@@ -170,6 +191,7 @@ def run_agent(
     first_message: str,
     clock: Callable[[], datetime],
     template: Path = writing.DEFAULT_TEMPLATE,
+    requested_model: str | None = None,
 ) -> RunResult:
     out_dir.mkdir(parents=True, exist_ok=True)
     for stale in _RUN_OUTPUTS:  # a rerun into the same --out must not leave the last run's draft behind
@@ -178,7 +200,7 @@ def run_agent(
     results_dir.mkdir(exist_ok=True)
     transcript = _Transcript(out_dir, clock)
     tools = chat_tools()
-    usage = _Usage()
+    usage = _Usage(requested_model=requested_model)
     checked: dict[str, tuple[Draft, CheckReport]] = {}
     last_checked: tuple[Draft, CheckReport] | None = None
     result_count = 0
@@ -204,6 +226,9 @@ def run_agent(
                 prompt_tokens=usage.prompt_tokens,
                 completion_tokens=usage.completion_tokens,
                 cost_usd=usage.cost,
+                requested_model=requested_model,
+                fallback_models=tuple(usage.fallback_models),
+                fallback_turns=usage.fallback_turns,
             )
             writing.write(draft, out_dir, template=template, report=report, run=summary)
             if status != "submitted":
