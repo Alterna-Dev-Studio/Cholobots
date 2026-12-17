@@ -2,6 +2,7 @@
 # ABOUTME: Verifies argument parsing, state management, PR queue building, dependency ordering, exit codes, and summary.
 import json
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -38,6 +39,8 @@ from merge_train import (
     branch_contained_in_target,
     auto_merge_state,
     fail_pr_and_restore_children,
+    rebase_upstream_for,
+    record_head,
     EXIT_OK,
     EXIT_CONFLICTS,
     EXIT_REMEDIATION,
@@ -510,14 +513,15 @@ def _epic_json(description):
     )
 
 
-def _open_prs_payload(entries, drafts=()):
-    """Build a `gh pr list --json number,title,headRefName,body,isDraft` payload."""
+def _open_prs_payload(entries, drafts=(), bases=None):
+    """Build a `gh pr list --json number,title,headRefName,baseRefName,body,isDraft` payload."""
     return json.dumps(
         [
             {
                 "number": number,
                 "title": title,
                 "headRefName": branch,
+                "baseRefName": (bases or {}).get(number, "main"),
                 "body": body,
                 "isDraft": number in drafts,
             }
@@ -537,15 +541,18 @@ class TestDiscoverEpicPrs:
                 (33, "feat: grandchild (#300)", "feature/grandchild-300", "Story #300"),
                 (22, "feat: child (#200)", "feature/child-200", "Story #200"),
                 (11, "feat: root (#100)", "feature/root-100", "Story #100"),
-            ]), "")),
+            ], bases={22: "feature/root-100", 33: "feature/child-200"}), "")),
         ])
         monkeypatch.setattr("merge_train.run_cmd", fake_cmd)
 
         queue = discover_epic_prs(2752)
 
         assert [pr["number"] for pr in queue] == [11, 22, 33]
-        assert all(set(pr) == {"number", "title", "branch", "body"} for pr in queue)
+        assert all(set(pr) == {"number", "title", "branch", "body", "base"} for pr in queue)
         assert queue[0]["branch"] == "feature/root-100"
+        # The base marks the stacked PRs and names the parent each one is
+        # rebased past once that parent lands (bug #264).
+        assert [pr["base"] for pr in queue] == ["main", "feature/root-100", "feature/child-200"]
 
     def test_uses_epic_flag_for_taiga_lookup(self, monkeypatch):
         """The lookup must ask for an epic — a user-story lookup 404s on an epic ref."""
@@ -3144,6 +3151,31 @@ class TestSweptChildrenPersistence:
         # bookkeeping is no longer needed.
         assert sm.state["prs"][0]["sweptChildren"] == []
 
+    def test_sweep_records_the_parent_branch_on_the_child(self, monkeypatch, tmp_path):
+        """A child enqueued without its base still learns which parent it was
+        stacked on, so its own rebase can skip the parent's commits (bug #264)."""
+        state_path = str(tmp_path / "state.json")
+        sm = StateManager(state_path)
+        sm.init(
+            [
+                {"number": 42, "title": "Fix #42 foo", "branch": "feature/foo-42", "body": "Story #42"},
+                {"number": 99, "title": "Child of #42", "branch": "feature/child-99"},
+            ],
+            target="main",
+        )
+        responses = [
+            ("gh pr list --base feature/foo-42 --state open", (0, "99", "")),
+            ("gh pr edit 99 --base main", (0, "", "")),
+        ] + _merge_path_responses(["OPEN", "MERGED"])
+        fake_cmd, _ = _fake_run_cmd(responses)
+        monkeypatch.setattr("merge_train.run_cmd", fake_cmd)
+        monkeypatch.setattr("merge_train.time.sleep", lambda s: None)
+
+        assert process_pr(sm, 0, "main", state_path) == EXIT_OK
+
+        assert sm.state["prs"][1]["base"] == "main"
+        assert sm.state["prs"][1]["stackedOn"] == "feature/foo-42"
+
     def test_resume_restores_children_swept_by_a_prior_invocation(self, monkeypatch, tmp_path):
         """Simulates: a prior run swept child #99 onto target, then crashed
         before this PR could merge or be marked failed. On resume, the PR is
@@ -3867,4 +3899,199 @@ class TestStateFilesStayPrivate:
         assert os.stat(path).st_mode & 0o777 == 0o600
         assert json.load(open(path))["action"] == "resolve_comments"
         assert [f for f in os.listdir(tmp_path) if ".tmp." in f] == []
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(cwd, path, text, message):
+    with open(os.path.join(cwd, path), "w") as f:
+        f.write(text)
+    _git(cwd, "add", path)
+    _git(cwd, "commit", "-q", "-m", message)
+    return _git(cwd, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def landed_parent_repo(tmp_path, monkeypatch):
+    """A clone whose ``upstream`` holds a parent branch that was rebased and
+    merged into main after its child branched off it (bug #264).
+
+    main gains a change to the parent's file after the child branched, so the
+    parent's original commit no longer applies to main patch for patch: a
+    plain rebase of the child replays it and conflicts.
+    """
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    _git(work, "config", "user.email", "train@example.com")
+    _git(work, "config", "user.name", "Train")
+    _git(work, "config", "commit.gpgsign", "false")
+    _git(work, "remote", "add", "upstream", str(remote))
+    _commit(work, "shared.txt", "one\n", "base")
+    _git(work, "switch", "-q", "-c", "parent")
+    parent_head = _commit(work, "shared.txt", "parent\n", "parent change")
+    _git(work, "switch", "-q", "-c", "child")
+    _commit(work, "child.txt", "child\n", "child change")
+    _git(work, "switch", "-q", "main")
+    _commit(work, "shared.txt", "main\n", "main change")
+    # The parent is rebased onto main, its conflict resolved, and merged.
+    _git(work, "switch", "-q", "-c", "parent-rebased")
+    _commit(work, "shared.txt", "parent on main\n", "parent change, rebased")
+    _git(work, "switch", "-q", "main")
+    _git(work, "merge", "-q", "--no-ff", "-m", "merge parent", "parent-rebased")
+    _git(work, "push", "-q", "upstream", "main", "child")
+    _git(work, "fetch", "-q", "upstream")
+    _git(work, "switch", "-q", "child")
+    monkeypatch.chdir(work)
+    return work, parent_head
+
+
+class TestRebaseOntoLandedParent:
+    """A child of a parent the train rebased, merged or closed replays only its
+    own commits (bug #264)."""
+
+    def _sm(self, tmp_path, merged=("parent",), heads=None):
+        sm = StateManager(str(tmp_path / "state.json"))
+        sm.init(
+            [{"number": 42, "title": "Fix #42", "branch": "child", "body": "", "base": "parent"}],
+            target="main",
+        )
+        for branch in merged:
+            sm.record_merged_branch(branch)
+        for branch, sha in (heads or {}).items():
+            sm.record_branch_head(branch, sha)
+        return sm
+
+    def test_plain_rebase_replays_the_stale_parent_and_conflicts(self, landed_parent_repo):
+        work, _ = landed_parent_repo
+        result = subprocess.run(["git", "rebase", "upstream/main"], cwd=work, capture_output=True, text=True)
+        subprocess.run(["git", "rebase", "--abort"], cwd=work, capture_output=True)
+        assert result.returncode != 0
+
+    def test_onto_the_recorded_parent_head_applies_cleanly(self, landed_parent_repo, tmp_path):
+        work, parent_head = landed_parent_repo
+        sm = self._sm(tmp_path, heads={"parent": parent_head})
+
+        upstream = rebase_upstream_for(sm, sm.state["prs"][0], "main")
+
+        assert upstream == parent_head
+        _git(work, "rebase", "--onto", "upstream/main", upstream)
+        assert _git(work, "log", "--format=%s", "upstream/main..HEAD") == "child change"
+        assert _git(work, "show", "HEAD:shared.txt") == "parent on main"
+
+    def test_head_not_an_ancestor_of_the_child_falls_back(self, landed_parent_repo, tmp_path):
+        work, _ = landed_parent_repo
+        # main's tip is not in the child's history, as a parent rewritten
+        # after the child last saw it would not be.
+        sm = self._sm(tmp_path, heads={"parent": _git(work, "rev-parse", "upstream/main")})
+        assert rebase_upstream_for(sm, sm.state["prs"][0], "main") is None
+
+    def test_unrecorded_head_falls_back(self, landed_parent_repo, tmp_path):
+        sm = self._sm(tmp_path)
+        assert rebase_upstream_for(sm, sm.state["prs"][0], "main") is None
+
+    def test_parent_not_landed_falls_back(self, landed_parent_repo, tmp_path, monkeypatch):
+        _, parent_head = landed_parent_repo
+        sm = self._sm(tmp_path, merged=(), heads={"parent": parent_head})
+        monkeypatch.setattr("merge_train.branch_merged_on_remote", lambda branch, target: False)
+        assert rebase_upstream_for(sm, sm.state["prs"][0], "main") is None
+
+    def test_standalone_pr_never_uses_onto(self, tmp_path):
+        sm = StateManager(str(tmp_path / "state.json"))
+        sm.init([{"number": 42, "title": "Fix #42", "branch": "child", "body": ""}], target="main")
+        assert "stackedOn" not in sm.state["prs"][0]
+        assert rebase_upstream_for(sm, sm.state["prs"][0], "main") is None
+
+    def test_record_head_keeps_the_first_head(self, landed_parent_repo, tmp_path):
+        work, parent_head = landed_parent_repo
+        sm = self._sm(tmp_path, heads={"parent": parent_head})
+        _git(work, "update-ref", "refs/remotes/upstream/parent", _git(work, "rev-parse", "upstream/main"))
+
+        record_head(sm, "parent")
+        record_head(sm, "child")
+
+        assert sm.state["branchHeads"] == {"parent": parent_head, "child": _git(work, "rev-parse", "upstream/child")}
+
+    def test_record_head_ignores_a_missing_branch(self, landed_parent_repo, tmp_path):
+        sm = self._sm(tmp_path)
+        record_head(sm, "deleted-branch")
+        assert sm.state["branchHeads"] == {}
+
+
+class TestProcessPrRebasesChildOntoLandedParent:
+    """process_pr records heads before touching a PR and rebases a retargeted
+    child past its landed parent's recorded head (bug #264)."""
+
+    INTEGRATION = "epic/46-integration-52"
+
+    def _responses(self, is_ancestor_of_child=0, rebase_rc=0):
+        return [
+            ("git fetch upstream", (0, "", "")),
+            ("git rev-parse --verify --quiet upstream/feature/foo-42", (0, "c0ffee42", "")),
+            ("git rev-parse --verify --quiet upstream/" + self.INTEGRATION, (0, "1761208", "")),
+            _pr_view_response("OPEN", base=self.INTEGRATION),
+            ("gh pr edit 42 --base main", (0, "", "")),
+            ("gh pr view 42 --json state -q .state", (0, "MERGED", "")),
+            ("--json baseRefName", (0, "main", "")),
+            ("monitor-pr-stability.sh", (0, "STABLE", "")),
+            _taiga_done_response(),
+            ("git checkout feature/foo-42", (0, "", "")),
+            ("git reset --hard upstream/", (0, "", "")),
+            ("git merge-base --is-ancestor 1761208 HEAD", (is_ancestor_of_child, "", "")),
+            ("git merge-base --is-ancestor", (1, "", "")),  # behind target
+            ("git rev-parse HEAD", (0, "abc123", "")),
+            ("git rebase", (rebase_rc, "", "")),
+            ("git diff --check", (0, "", "")),
+            ("python -m py_compile", (0, "", "")),
+            ("git push --force-with-lease", (0, "", "")),
+            ("gh pr merge", (0, "", "")),
+        ]
+
+    def _sm(self, tmp_path):
+        state_path = str(tmp_path / "state.json")
+        sm = StateManager(state_path)
+        sm.init(
+            [{"number": 42, "title": "Fix #42 foo", "branch": "feature/foo-42", "body": "", "base": self.INTEGRATION}],
+            target="main",
+        )
+        # The integration PR was closed as already landed earlier in the run.
+        sm.record_branch_head(self.INTEGRATION, "1761208")
+        sm.record_merged_branch(self.INTEGRATION)
+        return sm, state_path
+
+    def test_child_of_closed_integration_pr_rebases_onto_with_recorded_head(self, monkeypatch, tmp_path):
+        sm, state_path = self._sm(tmp_path)
+        fake_cmd, calls = _fake_run_cmd(self._responses())
+        monkeypatch.setattr("merge_train.run_cmd", fake_cmd)
+
+        assert process_pr(sm, 0, "main", state_path) == EXIT_OK
+
+        rebases = [c for c in calls if c.startswith("git rebase")]
+        assert rebases == ["git rebase --onto upstream/main 1761208"]
+        assert sm.state["prs"][0]["stackedOn"] == self.INTEGRATION
+        assert sm.state["branchHeads"] == {self.INTEGRATION: "1761208", "feature/foo-42": "c0ffee42"}
+
+    def test_falls_back_to_plain_rebase_when_head_is_not_an_ancestor(self, monkeypatch, tmp_path):
+        sm, state_path = self._sm(tmp_path)
+        fake_cmd, calls = _fake_run_cmd(self._responses(is_ancestor_of_child=1))
+        monkeypatch.setattr("merge_train.run_cmd", fake_cmd)
+
+        assert process_pr(sm, 0, "main", state_path) == EXIT_OK
+
+        rebases = [c for c in calls if c.startswith("git rebase")]
+        assert rebases == ["git rebase upstream/main"]
+
+    def test_conflict_action_request_names_the_onto_upstream(self, monkeypatch, tmp_path):
+        sm, state_path = self._sm(tmp_path)
+        fake_cmd, _ = _fake_run_cmd(self._responses(rebase_rc=1))
+        monkeypatch.setattr("merge_train.run_cmd", fake_cmd)
+
+        assert process_pr(sm, 0, "main", state_path) == EXIT_CONFLICTS
+
+        with open(action_path_for(state_path)) as f:
+            action = json.load(f)
+        assert action["details"]["rebase_upstream"] == "1761208"
 
