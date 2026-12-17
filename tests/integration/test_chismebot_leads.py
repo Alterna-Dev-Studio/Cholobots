@@ -1,5 +1,5 @@
 # ABOUTME: Regression tests for bug #10: lead notes reach the customer card when a lead is linked,
-# ABOUTME: unlinked leads stay in the inbox, and !lead capture is saved to Supabase as it is typed.
+# ABOUTME: unlinked leads stay in the inbox, !lead capture is saved as it is typed, and a close reason that fails to save keeps the lead open (#381).
 import pytest
 
 from .fakes import FakeMessage, FakeOpenAI, get_listener
@@ -309,3 +309,94 @@ async def test_concurrent_callback_promotion_makes_one_opportunity(chismebot, db
         list(pool.map(lambda i: chismebot.promote_lead_to_opportunity(chismebot.get_lead_by_id(lead["id"]), "Callback"), range(4)))
 
     assert len(_rows(db, "chisme_opportunities", lead_id=lead["id"])) == 1
+
+
+def _break_lead_note_save(chismebot, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("lead write failed")
+
+    monkeypatch.setattr(chismebot, "append_lead_note", boom)
+
+
+async def test_failed_close_reason_save_keeps_lead_open(chismebot, chisme_bot, ctx, say, db, factories, monkeypatch):
+    lead = factories.chisme_lead(raw_notes="porch light, never called back", status="unprocessed")
+    await _open_lead_menu(chisme_bot, ctx, say, lead)
+    await say("8")
+    _break_lead_note_save(chismebot, monkeypatch)
+
+    reply = await say("1")
+
+    assert "couldn't save that note" in reply
+    assert _rows(db, "chisme_leads", id=lead["id"])[0]["status"] == "unprocessed"
+    assert chismebot.lead_processing_sessions[AUTHOR_ID]["step"] == "close_reason"
+
+
+async def test_failed_custom_close_reason_save_keeps_lead_open(chismebot, chisme_bot, ctx, say, db, factories, monkeypatch):
+    lead = factories.chisme_lead(raw_notes="fence stain, moved away", status="unprocessed")
+    await _open_lead_menu(chisme_bot, ctx, say, lead)
+    await say("8")
+    await say("6")
+    _break_lead_note_save(chismebot, monkeypatch)
+
+    reply = await say("Customer moved out of state")
+
+    assert "couldn't save that note" in reply
+    assert _rows(db, "chisme_leads", id=lead["id"])[0]["status"] == "unprocessed"
+    assert chismebot.lead_processing_sessions[AUTHOR_ID]["step"] == "close_custom_reason"
+
+
+async def test_close_reason_retry_after_failed_save_closes_lead(chismebot, chisme_bot, ctx, say, db, factories, monkeypatch):
+    lead = factories.chisme_lead(raw_notes="drywall patch, duplicate", status="unprocessed")
+    await _open_lead_menu(chisme_bot, ctx, say, lead)
+    await say("8")
+    with monkeypatch.context() as broken:
+        _break_lead_note_save(chismebot, broken)
+        await say("4")
+
+    reply = await say("4")
+
+    assert "Lead removed from the inbox" in reply
+    row = _rows(db, "chisme_leads", id=lead["id"])[0]
+    assert row["status"] == "closed"
+    assert "Lead closed: Duplicate" in row["raw_notes"]
+    assert AUTHOR_ID not in chismebot.lead_processing_sessions
+
+
+async def test_close_reason_on_linked_lead_lands_on_card(chismebot, chisme_bot, ctx, say, db, factories):
+    card = factories.chisme_contact("Chisme Probe Kilo")
+    lead = factories.chisme_lead(raw_notes="roof leak, went cold", status="unprocessed", contact_id=card["id"])
+    await _open_lead_menu(chisme_bot, ctx, say, lead)
+    await say("8")
+
+    await say("1")
+
+    assert _rows(db, "chisme_leads", id=lead["id"])[0]["status"] == "closed"
+    notes = _rows(db, "chisme_notes", contact_id=card["id"])
+    assert [(n["note_type"], n["note_text"]) for n in notes] == [
+        ("lead", "Lead closed: Not responding / went cold"),
+    ]
+
+
+async def test_close_retry_after_failed_close_does_not_duplicate_reason(chismebot, chisme_bot, ctx, say, db, factories, monkeypatch):
+    card = factories.chisme_contact("Chisme Probe Lima")
+    lead = factories.chisme_lead(raw_notes="tile backsplash, hired someone", status="unprocessed", contact_id=card["id"])
+    await _open_lead_menu(chisme_bot, ctx, say, lead)
+    await say("8")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("close failed")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(chismebot, "close_lead_with_reason", boom)
+        failed = await say("5")
+    assert "reason is saved, but the lead is still in the inbox" in failed
+    assert _rows(db, "chisme_leads", id=lead["id"])[0]["status"] == "unprocessed"
+
+    reply = await say("5")
+
+    assert "Lead removed from the inbox" in reply
+    row = _rows(db, "chisme_leads", id=lead["id"])[0]
+    assert row["status"] == "closed"
+    assert row["raw_notes"].count("Lead closed: Already handled elsewhere") == 1
+    notes = _rows(db, "chisme_notes", contact_id=card["id"])
+    assert [n["note_text"] for n in notes] == ["Lead closed: Already handled elsewhere"]
