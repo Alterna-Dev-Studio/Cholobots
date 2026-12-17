@@ -96,6 +96,20 @@ def test_add_note_writes_note_and_updates_contact(chismebot, db, factories, monk
     assert fake.calls[0]["model"] == "gpt-5-mini"
 
 
+def test_add_note_keeps_summary_for_system_events(chismebot, db, factories, monkeypatch):
+    fake = FakeOpenAI("Should not be written")
+    monkeypatch.setattr(chismebot, "client", fake)
+    contact = factories.chisme_contact("Chisme Probe System Event", chisme_summary="Repeat client")
+
+    note = chismebot.add_note(contact, "Callback scheduled for 2031-02-01.", created_by="tester", note_type="callback")
+
+    assert note["note_type"] == "callback"
+    row = _rows(db, "chisme_contacts", id=contact["id"])[0]
+    assert row["chisme_summary"] == "Repeat client"
+    assert row["last_outcome"] == "Callback scheduled for 2031-02-01."
+    assert fake.calls == []
+
+
 def test_set_active_upserts_and_next_burner_skips_used(chismebot, db, factories):
     db.table("chisme_active").delete().neq("id", NO_ID).execute()
     contact = factories.chisme_contact("Chisme Probe Oven")
