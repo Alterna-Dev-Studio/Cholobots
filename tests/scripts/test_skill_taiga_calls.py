@@ -10,15 +10,31 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CREATE_EPIC_WITH_STORY_REFS = re.compile(r"create_epic\([^)]*story_refs")
 
 
-def agent_instruction_files() -> list[Path]:
-    files = sorted((REPO_ROOT / ".claude").rglob("*.md"))
-    files += sorted((REPO_ROOT / "docs").rglob("*.md"))
-    files.append(REPO_ROOT / "CLAUDE.md")
+def agent_instruction_files(root: Path = REPO_ROOT) -> list[Path]:
+    # .claude/worktrees/ holds git-ignored checkouts of other branches; their stale
+    # copies of the skills are not this tree's instructions.
+    worktrees = root / ".claude" / "worktrees"
+    files = sorted(p for p in (root / ".claude").rglob("*.md") if worktrees not in p.parents)
+    files += sorted((root / "docs").rglob("*.md"))
+    files.append(root / "CLAUDE.md")
     return files
 
 
 def create_epic_story_refs_calls(text: str) -> list[str]:
     return [m.group(0) for m in CREATE_EPIC_WITH_STORY_REFS.finditer(text)]
+
+
+def test_instruction_files_skip_local_worktrees(tmp_path):
+    skill = tmp_path / ".claude" / "skills" / "a" / "SKILL.md"
+    stale = tmp_path / ".claude" / "worktrees" / "old" / ".claude" / "skills" / "a" / "SKILL.md"
+    for path in (skill, stale):
+        path.parent.mkdir(parents=True)
+        path.write_text("x", encoding="utf-8")
+
+    files = agent_instruction_files(tmp_path)
+
+    assert skill in files
+    assert stale not in files
 
 
 class TestCreateEpicStoryRefs:
