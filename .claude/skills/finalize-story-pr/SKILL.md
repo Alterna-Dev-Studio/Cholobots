@@ -127,6 +127,7 @@ Run each as a foreground Bash call with `timeout: 600000`, wrapped in `timeout 5
 
    <your PR attribution line>
    ```
+   Replace `<your PR attribution line>` with your client's PR line from `.claude/skills/shared/commit-attribution.md`; never post the placeholder.
    Take the PR number from `<existing-pr>`, or from the URL `gh pr create` prints.
 6. Apply the merge-side-effect labels decided in step 4 (before `gh pr ready` when the draft is being readied), one call per label:
    ```bash

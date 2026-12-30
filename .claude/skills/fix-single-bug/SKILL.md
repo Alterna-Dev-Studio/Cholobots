@@ -132,7 +132,7 @@ Fix every failure, then re-run.
      <your PR attribution line>
      ```
 
-   Never include empty subsections. If reproduction steps are not available in the bug description, omit the **Reproduction:** line entirely.
+   Never include empty subsections. If reproduction steps are not available in the bug description, omit the **Reproduction:** line entirely. Replace `<your PR attribution line>` with your client's PR line from `.claude/skills/shared/commit-attribution.md`; never post the placeholder.
 6. Mark the issue ready for review: `update_issue(project=39, ref=<ref>, status="Ready for review")`.
 7. Add the PR link to the Taiga bug as a comment:
    `add_comment(project=39, ref=<ref>, text="PR: https://github.com/MrsBohemian/Cholobots/pull/<pr_number>", entity_type="issue")`

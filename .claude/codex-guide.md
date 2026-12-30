@@ -34,10 +34,10 @@ Spawn each worker with a prompt that says: read `.claude/agents/<role>.md` and f
 
 ## Restrictions are instructions
 
-Codex sub-agents inherit the parent's sandbox and approval policy, so a role's `tools:` list and a skill's `allowed-tools` hold only because the text says so. Repeat the role file's tool restrictions in the spawn prompt (for example `overseer-conductor` never edits the repo and `test-plan-reviewer` is read-only).
+Codex sub-agents inherit the parent's sandbox and approval policy, so a role's `tools:` list and a skill's `allowed-tools` hold only because the text says so. Repeat the role file's tool restrictions in the spawn prompt (for example `overseer-conductor` and `escalation-orchestrator` never edit the repo).
 
 ## Gates
 
-Without `AskUserQuestion`, interactive Codex behaves like `overseer-conductor`: persist `awaiting-gate-a` or `awaiting-gate-b`, ask, and end the turn. Running `$overseer <ref>` again resumes at that gate. An unattended run (`codex exec`, or any spawned worker) never answers its own gate: it records the gate and stops with a report. Approvals count only when Jon types them in the overseer's own session (`skills/overseer/run-discipline.md`).
+Without `AskUserQuestion`, interactive Codex behaves like `overseer-conductor`: persist `awaiting-gate-a` or `awaiting-gate-b`, ask, and end the turn. Approve with a plain reply in that same session after the gate is shown. Running `$overseer <ref>` again, for example in a new session, only offers to resume and then re-presents the saved gate; it approves nothing. An unattended run (`codex exec`, or any spawned worker) never answers its own gate: it records the gate and stops with a report. Approvals count only when Jon types them in the overseer's own session (`skills/overseer/run-discipline.md`).
 
 Commit trailers and PR lines depend on the client: see `skills/shared/commit-attribution.md`.

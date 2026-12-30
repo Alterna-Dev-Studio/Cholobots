@@ -142,7 +142,7 @@ Fix every failure, then re-run.
      <your PR attribution line>
      ```
 
-   Never include empty subsections. If reproduction steps are not available, omit the **Reproduction:** line entirely.
+   Never include empty subsections. If reproduction steps are not available, omit the **Reproduction:** line entirely. Replace `<your PR attribution line>` with your client's PR line from `.claude/skills/shared/commit-attribution.md`; never post the placeholder.
 5. Add the sub-PR link to the Taiga bug as a comment:
    `add_comment(project=39, ref=<ref>, text="Sub-PR: <full PR URL>", entity_type="issue")`
 6. Run the Codex review on the now-ready PR following `.claude/skills/shared/codex-review.md`. A review failure is reported, not fatal; continue with the remaining steps.

@@ -272,7 +272,7 @@ If force-with-lease is rejected, someone else pushed to the branch. Fetch, check
 
 ## Step 8: Report
 
-Post a comment on the PR summarizing the rebase (write your PR attribution line as `.claude/skills/shared/commit-attribution.md` defines it):
+Post a comment on the PR summarizing the rebase (replace `<your PR attribution line>` with your client's PR line from `.claude/skills/shared/commit-attribution.md`; never post the placeholder):
 
 ```bash
 env -u GH_TOKEN gh pr comment <PR> --repo MrsBohemian/Cholobots --body "$(cat <<'EOF'

@@ -1,6 +1,6 @@
 # Autonomous Story Implementation
 
-Codex runs these same skills; see [codex-guide.md](codex-guide.md) for the argument, tool, delegation and gate mapping.
+Codex runs these same skills; see [codex-guide.md](codex-guide.md) for the argument, tool, delegation and gate mapping. Workflows that write Taiga status, tags or assignees are blocked in Codex until #540 ([Taiga access](codex-guide.md#taiga-access)).
 
 ## Skills
 

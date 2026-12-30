@@ -8,7 +8,7 @@ substitute the strings below for the client you run in.
 
 ## Claude Code
 
-Your session's system prompt states the exact strings to use. Use them verbatim:
+Your session's system prompt states the exact strings to use. Use them verbatim; when they differ from the lines below, or the system prompt turns attribution off, the system prompt wins:
 
 - Trailer (`<your attribution trailer>`): `Co-Authored-By: <model name> <noreply@anthropic.com>`
 - PR line (`<your PR attribution line>`): `🤖 Generated with [Claude Code](https://claude.com/claude-code)`
