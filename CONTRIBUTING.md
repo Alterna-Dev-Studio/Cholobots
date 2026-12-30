@@ -80,9 +80,9 @@ The agent pipeline follows the same flow; see
 ## Commit attribution
 
 - Commits written by a person need nothing extra.
-- A commit made with an AI coding tool ends with a `Co-Authored-By: <model> <noreply@anthropic.com>`
-  trailer naming the model actually used; a pull request body it writes ends with the tool's
-  generated-with line. Details:
+- A commit made with an AI coding tool ends with a `Co-Authored-By` trailer naming the model actually
+  used (`<noreply@anthropic.com>` for Claude Code, `(Codex) <noreply@openai.com>` for Codex); a pull
+  request body it writes ends with that tool's generated-with line. Details:
   [.claude/skills/shared/commit-attribution.md](.claude/skills/shared/commit-attribution.md).
 
 ## Keeping docs current
@@ -90,7 +90,7 @@ The agent pipeline follows the same flow; see
 - A pull request that changes setup, environment variables, commands or a shared table updates
   `README.md`, `CLAUDE.md` and the in-bot help text in the same pull request.
 - `AGENTS.md` is a symlink to `CLAUDE.md`; edit `CLAUDE.md`. On Windows without symlink support
-  `AGENTS.md` checks out as a one-line text file; never commit it as a regular file.
+  `AGENTS.md` checks out as a one-line text file; never commit it as a regular file. `.agents/skills` is a relative symlink to `../.claude/skills` with the same caveat.
 - `tests/unit/test_docs_contract.py` checks the required sections and that relative links resolve.
 
 ## Testing

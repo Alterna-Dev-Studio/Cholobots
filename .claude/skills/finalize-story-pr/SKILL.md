@@ -125,7 +125,7 @@ Run each as a foreground Bash call with `timeout: 600000`, wrapped in `timeout 5
 
    <"- #NNN: <test name>" for failures verified via the Test Failure Triage Protocol; omit the section if none>
 
-   🤖 Generated with [Claude Code](https://claude.com/claude-code)
+   <your PR attribution line>
    ```
    Take the PR number from `<existing-pr>`, or from the URL `gh pr create` prints.
 6. Apply the merge-side-effect labels decided in step 4 (before `gh pr ready` when the draft is being readied), one call per label:

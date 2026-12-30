@@ -101,7 +101,7 @@ git commit -m "address PR #$ARGUMENTS review feedback
 - <summary of change 1>
 - <summary of change 2>
 
-Co-Authored-By: <your session's model> <noreply@anthropic.com>"
+<your attribution trailer>"
 ```
 Use your own session's attribution trailer — see `.claude/skills/shared/commit-attribution.md`.
 

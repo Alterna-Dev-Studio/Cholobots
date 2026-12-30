@@ -130,7 +130,7 @@ Run `python -m py_compile cholobots.py config.py db/database.py bots/*.py`, then
 
    [List each change and why, citing docs/testing-strategy.md or docs/testing-conventions.md]
 
-   Co-Authored-By: <your session's model> <noreply@anthropic.com>
+   <your attribution trailer>
    EOF
    )"
    ```

@@ -141,7 +141,7 @@ Every commit made while implementing (a failing regression test, the fix) is fol
    ```
    git commit -m "fix(#<ref>): <description>
 
-   Co-Authored-By: <your session's model> <noreply@anthropic.com>"
+   <your attribution trailer>"
    ```
    Use your own session's attribution trailer, see `.claude/skills/shared/commit-attribution.md`.
 2. Push it (**Push after every commit**), then mark the draft ready following **Mark ready** in `early-draft-pr.md` (`gh pr edit --body-file`, then `gh pr ready`, then confirm `isDraft` is `false`). The labels were added when the draft opened (Step 2b.4).

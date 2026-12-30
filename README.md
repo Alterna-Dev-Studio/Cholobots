@@ -160,7 +160,7 @@ claude mcp add -s local taiga-py -- <path-to-taiga-mcp-launcher> workflow projec
 
 The launcher reads `TAIGA_API_URL`, `TAIGA_USERNAME` and `TAIGA_PASSWORD` from the encrypted store; nothing is stored in the repo. Verify with a read-only `list_projects` call before filing anything.
 
-**Agent pipeline.** `.claude/` contains the skills, agents and shared includes that let Claude Code take a Taiga story or bug through analysis, implementation, PR, review and merge; `.claude/autonomous-pipeline.md` is the overview and `.claude/skills/shared/taiga-project.md` pins this project's Taiga configuration. The supporting scripts live in `scripts/` (see `scripts/README.md`) with tests in `tests/scripts/`:
+**Agent pipeline.** `.claude/` contains the skills, agents and shared includes that let Claude Code take a Taiga story or bug through analysis, implementation, PR, review and merge; `.claude/autonomous-pipeline.md` is the overview, Codex runs the same skills through `.agents/skills` and `.claude/codex-guide.md`, and `.claude/skills/shared/taiga-project.md` pins this project's Taiga configuration. The supporting scripts live in `scripts/` (see `scripts/README.md`) with tests in `tests/scripts/`:
 
 ```bash
 make setup   # or: uv sync --locked && .venv/bin/pre-commit install (pytest, ruff and the ruff-check commit hook)
@@ -187,7 +187,7 @@ Access, the branch and pull-request flow, database changes, the command checklis
 - `Makefile` — setup, local stack, run, check and test targets (`make help`)
 - `tests/` — `unit/` (no network), `integration/` (local Supabase stack), `scripts/` (pipeline script tests)
 - `scripts/` — Taiga and GitHub helper scripts for the agent pipeline, plus `check_local_env.py` and the schema checks
-- `.claude/` — Claude Code skills, agents and shared includes for the agent pipeline
+- `.claude/` — Claude Code skills, agents and shared includes for the agent pipeline, shared with Codex through `.agents/skills` (`.claude/codex-guide.md`)
 - `CLAUDE.md` — architecture notes for people and coding agents; `AGENTS.md` is a symlink to it
 - `CONTRIBUTING.md` — how changes get to `main`
 - `docs/` — assessments and design notes; `Cholobots_48_Hour_Development_Plan.md` is the current roadmap

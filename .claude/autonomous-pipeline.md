@@ -1,5 +1,7 @@
 # Autonomous Story Implementation
 
+Codex runs these same skills; see [codex-guide.md](codex-guide.md) for the argument, tool, delegation and gate mapping.
+
 ## Skills
 
 | Skill | Description | Usage |

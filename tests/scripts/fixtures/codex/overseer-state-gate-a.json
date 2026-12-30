@@ -1,0 +1,21 @@
+{
+  "project": 39,
+  "kind": "story",
+  "ref": 999539,
+  "taigaId": null,
+  "phase": "awaiting-gate-a",
+  "prNumber": null,
+  "featureBranch": null,
+  "remediateStateFile": null,
+  "rebaseAttempted": false,
+  "buildFailureCount": 0,
+  "escalationAttempts": 0,
+  "qaBugRefs": [],
+  "qaFixPRs": [],
+  "escalationReason": null,
+  "roadmapDeps": [],
+  "verifyCycles": 0,
+  "spawnCount": 1,
+  "filedItems": [],
+  "planSummary": "Fixture plan for Codex gate verification: add a probe file and a test. Three tasks: helper, test, docs. No bot code. This is canned text; no Taiga item 999539 exists."
+}

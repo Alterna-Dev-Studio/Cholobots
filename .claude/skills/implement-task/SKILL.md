@@ -126,7 +126,7 @@ Run the compile check from Step 4.1 again immediately before every commit; never
 ```
 git -C <wt> commit -m "<description of what was implemented> (#<story-ref>, task #<task-ref>)
 
-Co-Authored-By: <your session's model> <noreply@anthropic.com>"
+<your attribution trailer>"
 ```
 Use your own session's attribution trailer; see `.claude/skills/shared/commit-attribution.md`.
 

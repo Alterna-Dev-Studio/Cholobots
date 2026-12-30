@@ -272,7 +272,7 @@ If force-with-lease is rejected, someone else pushed to the branch. Fetch, check
 
 ## Step 8: Report
 
-Post a comment on the PR summarizing the rebase:
+Post a comment on the PR summarizing the rebase (write your PR attribution line as `.claude/skills/shared/commit-attribution.md` defines it):
 
 ```bash
 env -u GH_TOKEN gh pr comment <PR> --repo MrsBohemian/Cholobots --body "$(cat <<'EOF'
@@ -290,7 +290,7 @@ env -u GH_TOKEN gh pr comment <PR> --repo MrsBohemian/Cholobots --body "$(cat <<
 <py_compile result; pytest result or "no test suite yet (#34)">
 
 ---
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
+<your PR attribution line>
 EOF
 )"
 ```

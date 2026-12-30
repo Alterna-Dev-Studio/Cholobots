@@ -97,7 +97,7 @@ Fix every failure, then re-run.
    ```
    git commit -m "fix(#<ref>): <description of what was fixed>
 
-   Co-Authored-By: <your session's model> <noreply@anthropic.com>"
+   <your attribution trailer>"
    ```
    Use your own session's attribution trailer, see `.claude/skills/shared/commit-attribution.md`.
 2. Fix any failures, re-run, and re-commit.
@@ -129,7 +129,7 @@ Fix every failure, then re-run.
 
      <list of regression tests added, or "Manual test steps posted on the Taiga issue (no automated suite for this code yet)">
 
-     🤖 Generated with [Claude Code](https://claude.com/claude-code)
+     <your PR attribution line>
      ```
 
    Never include empty subsections. If reproduction steps are not available in the bug description, omit the **Reproduction:** line entirely.

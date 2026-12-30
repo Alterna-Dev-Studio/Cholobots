@@ -243,7 +243,7 @@ Fix the diagnostic; `make typecheck` must pass. Do not add `# ty: ignore`.
    git add <files>
    git commit -m "fix: <description of what was fixed>
 
-   Co-Authored-By: <your session's model> <noreply@anthropic.com>"
+   <your attribution trailer>"
    ```
    Use your own session's attribution trailer — see `.claude/skills/shared/commit-attribution.md`.
 2. Verify you are still on the PR's head branch: `git branch --show-current` must match the PR's `headRefName`. If it does not, STOP and report an error.
