@@ -196,18 +196,38 @@ class TestApply:
 class TestCheck:
     def test_check_exits_2_listing_missing_items(self):
         fake = FakeTaiga()
-        code, out, _ = run(["--check"], fake)
+        code, out, err = run(["--check"], fake)
         assert code == 2
         assert fake.writes == []
         assert "story status 'Ready for Analysis'" in out
         assert "priority 'Urgent'" in out
         assert "issue status order" in out
         assert "story status order" not in out
-        assert "tag 'triaged'" in out and "tag 'ci'" not in out
-        assert "tag 'pm-requested'" in out and "tag 'src:pm'" in out
+        assert "tag 'triaged'" in err and "tag 'ci'" not in err
+        assert "tag '" not in out
         assert "wiki page 'cross-project-execution-order'" in out
         assert f"Run: {setup.APPLY_COMMAND}" in out
         assert "dv export project/taiga-growthgarage-jonroberts" in setup.APPLY_COMMAND
+
+    def test_missing_tags_only_warn_and_remain_available_to_apply(self):
+        fake = FakeTaiga()
+        run(["--apply"], fake)
+        fake.calls.clear()
+        del fake.tags["pm-requested"], fake.tags["src:pm"]
+
+        code, out, err = run(["--check"], fake)
+        assert code == 0
+        assert "Warning:" in err
+        assert "tag 'pm-requested'" in err and "tag 'src:pm'" in err
+        assert setup.APPLY_COMMAND not in out
+        assert fake.writes == []
+
+        code, out, _ = run([], fake)
+        assert code == 0 and "2 write(s)" in out
+        assert fake.writes == []
+        assert run(["--apply"], fake)[0] == 0
+        assert len(fake.writes) == 2
+        assert run(["--check"], fake)[2] == ""
 
     def test_check_exits_0_when_complete(self):
         fake = FakeTaiga()

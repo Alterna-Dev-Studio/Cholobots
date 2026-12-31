@@ -39,8 +39,8 @@ shell has loaded its profile. `scripts/README.md` has the one-time `dv set` comm
 
 **Preflight rule.** Orchestrating skills (`overseer`, `fully-*`, `implement-epic`, `merge-train`,
 `triage-bugs`, `fix-bugs`, `parallel-fix-bugs`) run `python3 scripts/taiga_project_setup.py --check`
-once at startup. It checks the statuses, the Urgent priority, the pipeline/surface/source tags and
-the roadmap wiki page. Exit 0: proceed. Exit 2: stop, print the missing list and
+once at startup. It checks the statuses, the Urgent priority, and the roadmap wiki page.
+Missing tags only produce warnings. Taiga creates them on first use. Admins can predefine colours with `--apply`. Exit 0: proceed. Exit 2: stop, print the missing list and
 `Run: (eval "$(dv export project/taiga-growthgarage-jonroberts)" && python3 scripts/taiga_project_setup.py --apply)` for Jon
 (`triage-bugs --dry-run` prints them as a warning and continues, since it writes nothing).
 Leaf skills do not preflight.
@@ -100,7 +100,7 @@ Taiga tags are free text; spell them exactly. Writes replace the whole tag list,
 read-modify-write. `get_issue` / `get_story` return tags as `[name, color]` pairs;
 `update_issue(tags=[...])` / `update_story(tags=[...])` take plain names, so flatten before writing.
 
-**Pipeline tags** (created by the setup script)
+**Pipeline tags** (created on first use or by the setup script)
 
 | Tag | Set by | Meaning |
 |---|---|---|

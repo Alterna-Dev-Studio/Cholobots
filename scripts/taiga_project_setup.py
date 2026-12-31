@@ -9,7 +9,7 @@ Usage:
 Modes:
   (default)  Dry run: print the before/after table and the writes --apply would make.
   --apply    Make those writes. Needs a Taiga project admin account.
-  --check    Print what is missing; exit 0 when complete, 2 when anything is missing.
+  --check    Warn for missing tags. Exit 2 only for unmet pipeline prerequisites.
 
 Credentials come from the shell environment only: TAIGA_API_URL, TAIGA_USERNAME
 and TAIGA_PASSWORD. In this checkout direnv exports the agent account from the
@@ -292,7 +292,7 @@ def build_plan(api: TaigaApi, project: int) -> Plan:
             plan.table.append(("tag", tag, "exists", "exists"))
         else:
             plan.tag_creates.append(("tag", f"/api/v1/projects/{project}/create_tag", {"tag": tag, "color": color}))
-            plan.missing.append(f"tag '{tag}'")
+            plan.warnings.append(f"Missing tag '{tag}'. Taiga creates it on first use.")
             plan.table.append(("tag", tag, "missing", f"create {color}"))
 
     pages = api.get(f"/api/v1/wiki?project={project}")
@@ -331,7 +331,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--project", type=int, default=DEFAULT_PROJECT_ID)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="make the writes (default is a dry run)")
-    mode.add_argument("--check", action="store_true", help="exit 0 when complete, 2 when anything is missing")
+    mode.add_argument("--check", action="store_true", help="warn for missing tags, exit 2 for unmet pipeline prerequisites")
     return parser.parse_args(list(argv))
 
 
@@ -351,12 +351,11 @@ def main(
         print(f"Error: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
-    for warning in plan.warnings:
-        print(f"Warning: {warning}", file=sys.stderr)
-
     if args.check:
+        for warning in plan.warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
         if plan.complete:
-            print(f"Taiga project {args.project} is complete.")
+            print(f"Required setup for Taiga project {args.project} is complete.")
             return EXIT_OK
         print(f"Taiga project {args.project} is missing {len(plan.missing)} item(s):")
         for item in plan.missing:

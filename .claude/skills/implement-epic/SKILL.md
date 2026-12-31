@@ -93,7 +93,7 @@ If `<n>` > 3, warn:
 > "Warning: N=<n> may exceed account rate limits. Recommended max is 3."
 
 **Preflight, once:** `python3 scripts/taiga_project_setup.py --check`. Exit 2 means the Taiga
-project lacks the pipeline statuses or tags this skill reads and writes: stop and print
+project needs status, priority or wiki setup: stop and print
 `Run: (eval "$(dv export project/taiga-growthgarage-jonroberts)" && python3 scripts/taiga_project_setup.py --apply)` for Jon.
 
 **Substrate check, both modes.** `git remote get-url upstream` must name `MrsBohemian/Cholobots`,

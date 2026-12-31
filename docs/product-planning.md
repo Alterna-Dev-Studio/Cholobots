@@ -88,8 +88,8 @@ Do this with Jon on the computer where you'll use the assistant.
 
 - Configure [Claude Code or Codex](../README.md#development-environment) and
   [the project shell](../scripts/README.md#credentials). Run
-  `python3 scripts/taiga_project_setup.py --check` and ensure the project has
-  `pm-requested` and `src:pm`. If a login profile selects the wrong Taiga host,
+  `python3 scripts/taiga_project_setup.py --check` and check for exit 0. Taiga creates
+  `pm-requested` and `src:pm` on first use, so tag warnings are fine. If a login profile selects the wrong Taiga host,
   load the checkout's direnv settings explicitly, e.g.
   `direnv exec . python3 scripts/taiga_pm_credentials.py`. Verify the Growth
   Garage address before entering credentials. Start the client from that same
