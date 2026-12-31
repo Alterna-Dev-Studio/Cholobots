@@ -72,10 +72,8 @@ If a second token remains, it is `<base-branch>`, the branch this story's featur
 
 ## Step 0b: Taiga preflight
 
-Run once, before anything else: `python3 scripts/taiga_project_setup.py --check`.
-- Exit 0: proceed.
-- Exit 2: the project needs status, priority or wiki setup. Do not write a state file or touch Taiga. Print the missing list and `Run: (eval "$(dv export project/taiga-growthgarage-jonroberts)" && python3 scripts/taiga_project_setup.py --apply)` for Jon, and stop.
-- Any other exit: report the error and stop.
+Complete this step before writing state, changing Taiga or checking GitHub push access.
+Read and follow [Taiga project preflight](../shared/taiga-project.md#taiga-project-preflight) now before continuing.
 
 ## Step 0c: GitHub push-access preflight
 

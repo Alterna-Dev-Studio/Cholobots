@@ -36,7 +36,7 @@ Conventions used throughout: `REPO_ROOT` is the main checkout (`git rev-parse --
 
 ## Step 0: Preflight and parse arguments
 
-Run `python3 scripts/taiga_project_setup.py --check` once. Exit 0: proceed. Exit 2: stop and print `Run: (eval "$(dv export project/taiga-growthgarage-jonroberts)" && python3 scripts/taiga_project_setup.py --apply)` for Jon (the project needs status, priority or wiki setup).
+Read and follow [Taiga project preflight](../shared/taiga-project.md#taiga-project-preflight) now before continuing.
 
 Parse arguments per [`../shared/bug-sweep-options.md`](../shared/bug-sweep-options.md) (this skill has no positional argument).
 

@@ -37,13 +37,23 @@ shell has loaded its profile. `scripts/README.md` has the one-time `dv set` comm
 (eval "$(dv export project/taiga-growthgarage-jonroberts)" && python3 scripts/taiga_project_setup.py --apply)
 ```
 
-**Preflight rule.** Orchestrating skills (`overseer`, `fully-*`, `implement-epic`, `merge-train`,
-`triage-bugs`, `fix-bugs`, `parallel-fix-bugs`) run `python3 scripts/taiga_project_setup.py --check`
-once at startup. It checks the statuses, the Urgent priority, and the roadmap wiki page.
-Missing tags only produce warnings. Taiga creates them on first use. Admins can predefine colours with `--apply`. Exit 0: proceed. Exit 2: stop, print the missing list and
-`Run: (eval "$(dv export project/taiga-growthgarage-jonroberts)" && python3 scripts/taiga_project_setup.py --apply)` for Jon
-(`triage-bugs --dry-run` prints them as a warning and continues, since it writes nothing).
-Leaf skills do not preflight.
+### Taiga project preflight
+
+Run `python3 scripts/taiga_project_setup.py --check` once at startup per orchestrator
+invocation (`overseer`, `fully-*`, `implement-epic`, `merge-train`, `triage-bugs`, `fix-bugs`,
+`parallel-fix-bugs`). Leaf skills skip this check. Agents never run `--apply`.
+
+Always show tag warnings from stderr, even on success. Missing tags alone never block
+work because Taiga creates them on first use.
+
+- **Exit 0** — Proceed.
+- **Exit 2** — Show Jon the full list of unmet prerequisites and the complete `Run:` line
+  exactly as the script printed it. Stop before downstream work. The list can include
+  missing statuses, the Urgent priority, the `cross-project-execution-order` wiki page,
+  incorrect ordering or incorrect status closure flags.
+  Only `triage-bugs --dry-run` may continue read-only. Put both the list and the complete
+  `Run:` line in a warning at the top of its report.
+- **Any other error** — Stop and show the diagnostics, including in dry runs.
 
 ## Statuses
 

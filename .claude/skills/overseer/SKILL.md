@@ -80,7 +80,7 @@ is wrong: **escalate instead**.
 
 ## Step 1: Route
 
-**Preflight, once per run:** `python3 scripts/taiga_project_setup.py --check`. Exit 2 means the project needs status, priority or wiki setup: stop and print `Run: (eval "$(dv export project/taiga-growthgarage-jonroberts)" && python3 scripts/taiga_project_setup.py --apply)` for Jon.
+Read and follow [Taiga project preflight](../shared/taiga-project.md#taiga-project-preflight) now before continuing.
 
 Parse `$ARGUMENTS` and route the run — number vs. `epic <n>` vs. `sprint <id|name>` vs.
 `new`/free-form, the story → issue → epic by-ref fall-through, the inverse ownership guard,

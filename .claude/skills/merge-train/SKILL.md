@@ -34,9 +34,8 @@ All PRs and branches live on `MrsBohemian/Cholobots` (the `upstream` remote); ev
 
 ## Step 0: Preflight
 
-Run `python3 scripts/taiga_project_setup.py --check` once. Exit 2 means the Taiga project lacks the
-statuses the train gates on: stop and print
-`Run: (eval "$(dv export project/taiga-growthgarage-jonroberts)" && python3 scripts/taiga_project_setup.py --apply)` for Jon.
+Run this step in every mode before invoking the train script.
+Read and follow [Taiga project preflight](../shared/taiga-project.md#taiga-project-preflight) now before continuing.
 
 ## Step 1: Invoke the script
 

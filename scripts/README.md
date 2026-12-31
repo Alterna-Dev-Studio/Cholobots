@@ -67,6 +67,9 @@ python3 scripts/taiga_project_setup.py
 python3 scripts/taiga_project_setup.py --check
 ```
 
+For pipeline startup and handling `--check` results, see the
+[Taiga project preflight](../.claude/skills/shared/taiga-project.md#taiga-project-preflight).
+
 The dry run and the apply print the account they logged in as. If the apply reports
 `slave1-codex`, the admin scope is missing or incomplete, because `dv export` prints nothing
 for a scope that does not exist.
