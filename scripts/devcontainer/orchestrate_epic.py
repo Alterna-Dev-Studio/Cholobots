@@ -1,7 +1,7 @@
 # ABOUTME: Deterministic state machine for parallel story implementation across devcontainers.
 # ABOUTME: Manages launch/monitor/teardown lifecycle; emits machine-parseable events on stdout.
 """
-Usage: python3 orchestrate_epic.py <epic-ref> <concurrency> <stories-json-file> [--dry-run]
+Usage: python3 orchestrate_epic.py <epic-ref> <concurrency> <stories-json-file> [--provider claude|codex] [--dry-run]
 
 --dry-run launches and prepares each story's container like a real run, then
 smokes the container's Supabase stack with exec.sh instead of starting the story
@@ -38,6 +38,7 @@ Environment variables:
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -228,6 +229,7 @@ class EpicState(TypedDict):
     epicRef: str
     concurrency: int
     baseBranch: str
+    provider: str
     phase: str
     baseDir: str
     stories: list[StoryRecord]
@@ -353,7 +355,7 @@ class StateManager:
         }
 
     def init_from_stories(self, epic_ref, concurrency, stories, base_dir, base_branch="main",
-                          dry_run=False):
+                          dry_run=False, provider="claude"):
         """Initialize state from a list of story dicts."""
         deps_map = self._normalize_deps(stories)
         with self._lock:
@@ -363,6 +365,7 @@ class StateManager:
                 "epicRef": str(epic_ref),
                 "concurrency": concurrency,
                 "baseBranch": base_branch,
+                "provider": provider,
                 "phase": "running",
                 "baseDir": str(base_dir),
                 "stories": [
@@ -643,9 +646,18 @@ def _classify_phase(phase, pr):
     return None, None
 
 
-def determine_outcome(ref, log_file, container_id=None, state_dir=None, draft_out=None):
+def _worker_state(raw):
+    state = json.loads(raw)
+    if not isinstance(state, dict) or not isinstance(state.get("phase", ""), str):
+        return {}
+    return state
+
+
+def determine_outcome(ref, log_file, container_id=None, state_dir=None, draft_out=None,
+                      provider="claude", *, consume=True):
     """Determine the outcome of a completed story process.
 
+    With consume=False leave state intact for a possible retry.
     Returns (outcome, pr_number, escalation_reason, branch). escalation_reason
     is non-None only when a non-terminal phase was downgraded to escalated.
     branch is the story's feature branch (from the state file's
@@ -670,7 +682,7 @@ def determine_outcome(ref, log_file, container_id=None, state_dir=None, draft_ou
                 capture_output=True, text=True, timeout=10,
             )
             if result.returncode == 0:
-                story_state = json.loads(result.stdout)
+                story_state = _worker_state(result.stdout)
                 phase = story_state.get("phase", "")
                 pr = story_state.get("prNumber")
                 branch = story_state.get("featureBranch")
@@ -683,12 +695,12 @@ def determine_outcome(ref, log_file, container_id=None, state_dir=None, draft_ou
                     outcome = classified
                     escalation_reason = reason
 
-                # Clean up inside container
-                subprocess.run(
-                    ["docker", "exec", container_id,
-                     "rm", "-f", f"/tmp/fully-implement-{ref}.json"],
-                    capture_output=True, timeout=10,
-                )
+                if consume:
+                    subprocess.run(
+                        ["docker", "exec", container_id,
+                         "rm", "-f", f"/tmp/fully-implement-{ref}.json"],
+                        capture_output=True, timeout=10,
+                    )
         except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
             pass
 
@@ -702,7 +714,7 @@ def determine_outcome(ref, log_file, container_id=None, state_dir=None, draft_ou
         if os.path.exists(host_state_path):
             try:
                 with open(host_state_path) as f:
-                    story_state = json.loads(f.read())
+                    story_state = _worker_state(f.read())
                 phase = story_state.get("phase", "")
                 pr = story_state.get("prNumber")
                 branch = story_state.get("featureBranch")
@@ -715,12 +727,13 @@ def determine_outcome(ref, log_file, container_id=None, state_dir=None, draft_ou
                     outcome = classified
                     escalation_reason = reason
 
-                os.unlink(host_state_path)
+                if consume:
+                    os.unlink(host_state_path)
             except (json.JSONDecodeError, OSError):
                 pass
 
-    # Fallback: scan log tail (exec-skill.sh writes the agent's stream to the host log)
-    if outcome == "error" and log_file:
+    # Codex tool output can quote success text even when the worker failed.
+    if provider == "claude" and outcome == "error" and log_file:
         lower_tail = "".join(read_log_tail(log_file, LOG_TAIL_LINES)).lower()
         if "ready for test" in lower_tail or "ready for review" in lower_tail:
             outcome = "complete"
@@ -743,11 +756,29 @@ def _is_transient_result(record):
     return False
 
 
-def detect_transient_exit(log_file, now=None):
+def _codex_limit(lines):
+    """Only the last JSON event from codex exec --json can establish a limit."""
+    for line in reversed(lines):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            # stderr shares this log with the JSONL stream.
+            continue
+        if not isinstance(event, dict) or event.get("type") != "turn.failed":
+            return False
+        error = event.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        return isinstance(message, str) and bool(re.search(
+            r"\b(?:rate|usage)[ _-]limit(?:ed|_exceeded|_reached|_error)?\b", message, re.I))
+    return False
+
+
+def detect_transient_exit(log_file, now=None, provider="claude"):
     """Inspect the tail of a stream-json agent log for a transient termination.
 
-    Returns (True, not_before_iso) when the agent's final result record is a
-    provider-side failure (rate limit), else (False, None). The relaunch time
+    Returns (True, not_before_iso) for a terminal rate limit, else (False, None).
+    Codex supplies no structured reset, so use the configured backoff.
+    For Claude the relaunch time
     is the `resetsAt` epoch of the last *rejecting* `rate_limit_event` record
     the CLI wrote (taken from the provider's reset header, so no wall-clock or
     zone parsing is involved). Benign `allowed` / `allowed_warning` window-status
@@ -761,10 +792,15 @@ def detect_transient_exit(log_file, now=None):
     if not log_file:
         return False, None
     now = now or datetime.now(timezone.utc)
+    lines = read_log_tail(log_file, LOG_TAIL_LINES)
+    if provider == "codex":
+        if not _codex_limit(lines):
+            return False, None
+        return True, format_utc(now + timedelta(seconds=transient_backoff_seconds()))
     result = None
     resets_at = None
     limit_type = ""
-    for line in reversed(read_log_tail(log_file, LOG_TAIL_LINES)):
+    for line in reversed(lines):
         try:
             obj = json.loads(line)
         except ValueError:
@@ -1043,9 +1079,10 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
     """Main orchestrator state machine."""
 
     def __init__(self, epic_ref, concurrency, stories_file, script_dir, state_dir, base_branch,
-                 repo_root=None, dry_run=False, push_access_check=None):
+                 repo_root=None, dry_run=False, push_access_check=None, provider="claude"):
         self.epic_ref = epic_ref
         self.dry_run = dry_run
+        self.provider = provider
         # main() passes container_push_access_problem for a real run.
         self.push_access_check = push_access_check
         self.concurrency = concurrency
@@ -1713,6 +1750,13 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             # Backfill the key into an older state file that lacks it.
             self.sm.state["baseBranch"] = stored_base_branch
 
+            # State written before provider selection always ran Claude.
+            stored_provider = self.sm.state.get("provider", "claude")
+            if stored_provider != self.provider:
+                log(f"Ignoring provider={self.provider}; using stored provider={stored_provider}")
+                self.provider = stored_provider
+            self.sm.state["provider"] = stored_provider
+
             stories = self._load_stories_file()
             requeued, added = self.sm.reconcile_with_input(stories, self.base_dir)
             for ref in requeued:
@@ -1728,7 +1772,7 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self.sm.init_from_stories(
             self.epic_ref, self.concurrency, stories, self.base_dir, self.base_branch,
-            dry_run=self.dry_run,
+            dry_run=self.dry_run, provider=self.provider,
         )
         total = len(stories)
         emit(f"INIT:{self.epic_ref}:{total}:{self.concurrency}")
@@ -1768,7 +1812,7 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             draft_out = {}
             outcome, pr, esc_reason, branch = determine_outcome(
                 ref, story.get("logFile"), story.get("containerId"),
-                state_dir=str(self.state_dir), draft_out=draft_out,
+                state_dir=str(self.state_dir), draft_out=draft_out, provider=self.provider,
             )
             draft_pr = draft_out.get("draftPrNumber", "none")
 
@@ -1984,9 +2028,18 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
         path.
         """
         ref = story["ref"]
-        transient, not_before = detect_transient_exit(story.get("logFile"))
+        transient, not_before = detect_transient_exit(story.get("logFile"), provider=self.provider)
         if not transient:
             return False
+        if self.provider == "codex":
+            # A final turn can fail after the skill has already finished.
+            # Leave both terminal and resumable state for their normal paths.
+            outcome, _, reason, _ = determine_outcome(
+                ref, story.get("logFile"), story.get("containerId"),
+                state_dir=str(self.state_dir), provider=self.provider, consume=False,
+            )
+            if outcome != "error" and reason is None:
+                return False
         self.child_procs.pop(ref, None)
         attempts = story.get("transientRetries", 0) + 1
         if attempts <= MAX_TRANSIENT_RETRIES:
@@ -2002,8 +2055,10 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
         # classification is not used here, but the branch is — it is what
         # lets a human (or a later dependent) find the escalated story's work.
         draft_out = {}
-        _, pr, _, branch = determine_outcome(ref, story.get("logFile"), story.get("containerId"),
-                                             state_dir=str(self.state_dir), draft_out=draft_out)
+        _, pr, _, branch = determine_outcome(
+            ref, story.get("logFile"), story.get("containerId"),
+            state_dir=str(self.state_dir), draft_out=draft_out, provider=self.provider,
+        )
         log(f"Story {ref} hit the rate limit {attempts} times — escalating, clone kept at "
             f"{story['clonePath']}")
         self._finish_story(story, "escalated", pr, outcome_label="rate_limit_exhausted",
@@ -2222,7 +2277,7 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
         else:
             cmd = [
                 str(self.script_dir / "exec-skill.sh"), clone_path,
-                "fully-implement-story", skill_args, "--log", log_file,
+                "fully-implement-story", skill_args, "--provider", self.provider, "--log", log_file,
             ]
             launcher = "exec-skill.sh"
         try:
@@ -2310,7 +2365,7 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             draft_out = {}
             outcome, pr, esc_reason, branch = determine_outcome(
                 ref, story.get("logFile"), story.get("containerId"),
-                state_dir=str(self.state_dir), draft_out=draft_out,
+                state_dir=str(self.state_dir), draft_out=draft_out, provider=self.provider,
             )
             draft_pr = draft_out.get("draftPrNumber", "none")
 
@@ -2448,12 +2503,20 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
 
 
 def main():
-    usage = "Usage: orchestrate_epic.py <epic-ref> <concurrency> <stories-json-file> [--dry-run]"
+    usage = "Usage: orchestrate_epic.py <epic-ref> <concurrency> <stories-json-file> [--provider claude|codex] [--dry-run]"
     extra = sys.argv[4:]
-    if len(sys.argv) < 4 or any(a != "--dry-run" for a in extra):
+    dry_run = "--dry-run" in extra
+    match extra:
+        case [] | ["--dry-run"]:
+            provider = "claude"
+        case (["--provider", value] | ["--provider", value, "--dry-run"]
+              | ["--dry-run", "--provider", value]):
+            provider = value
+        case _:
+            provider = None
+    if len(sys.argv) < 4 or provider not in ("claude", "codex"):
         print(usage, file=sys.stderr)
         sys.exit(1)
-    dry_run = "--dry-run" in extra
 
     epic_ref = sys.argv[1]
     try:
@@ -2486,7 +2549,7 @@ def main():
     # A dry run launches containers but never pushes, so it needs no credential.
     orchestrator = Orchestrator(
         epic_ref, concurrency, stories_file, script_dir, state_dir, base_branch,
-        repo_root=repo_root, dry_run=dry_run,
+        repo_root=repo_root, dry_run=dry_run, provider=provider,
         push_access_check=None if dry_run else container_push_access_problem,
     )
     try:

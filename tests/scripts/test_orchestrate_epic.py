@@ -39,6 +39,29 @@ def _prs_are_not_drafts(monkeypatch):
 # ── determine_outcome tests ─────────────────────────────────────────
 
 
+@pytest.mark.parametrize("state", [None, "{", "[]", '{"phase":"implementing"}'])
+@pytest.mark.parametrize("message", ["ready for review", "ready for test"])
+def test_codex_ignores_failed_tool_output(tmp_path, state, message):
+    log = tmp_path / "worker.log"
+    log.write_text(json.dumps({"type": "item.completed", "item": {
+        "status": "failed", "aggregated_output": message,
+    }}))
+    if state is not None:
+        (tmp_path / "fully-implement-101.json").write_text(state)
+    assert determine_outcome(101, log, state_dir=tmp_path, provider="codex")[0] == "error"
+    assert determine_outcome(101, log, state_dir=tmp_path)[0] == "complete"
+
+
+@pytest.mark.parametrize("phase,expected", [
+    ("complete", "complete"), ("monitoring", "handed_off"), ("escalated", "escalated"),
+])
+def test_codex_outcome_uses_worker_state(tmp_path, phase, expected):
+    (tmp_path / "fully-implement-101.json").write_text(json.dumps({"phase": phase, "prNumber": 42}))
+    assert determine_outcome(101, None, state_dir=tmp_path, provider="codex") == (
+        expected, "42", None, None,
+    )
+
+
 class TestCompleteOutcome:
     """phase: complete + PR → (complete, pr, None)."""
 
@@ -311,6 +334,38 @@ def write_stream_json_log(path, result_record, preamble_lines=3, events=()):
     lines.extend(json.dumps(e) for e in events)
     lines.append(json.dumps(result_record))
     path.write_text("\n".join(lines) + "\n")
+
+
+# @openai/codex-sdk 0.164.0 TurnFailedEvent wraps a ThreadError.
+CODEX_LIMIT = {"type": "turn.failed", "error": {"message": "You've hit your usage limit."}}
+
+
+@pytest.mark.parametrize("message", [
+    "You've hit your usage limit.", "Rate limit reached for requests", "rate_limit_exceeded",
+])
+def test_codex_limit_uses_backoff(tmp_path, monkeypatch, message):
+    monkeypatch.setenv("ORCHESTRATE_TRANSIENT_BACKOFF", "120")
+    path = tmp_path / "agent.log"
+    write_stream_json_log(path, {"type": "turn.failed", "error": {"message": message}},
+                          events=[rate_limit_event()])
+    assert detect_transient_exit(path, NOW, provider="codex") == (True, "2026-09-08T08:02:00Z")
+    assert detect_transient_exit(path, NOW) == (False, None)
+
+
+@pytest.mark.parametrize("event", [
+    {"type": "turn.completed"},
+    {"type": "turn.started"},
+    {"type": "item.completed", "item": {"aggregated_output": "Rate limit reached"}},
+    {"type": "error", "message": "Rate limit exceeded"},
+    {"type": "turn.failed", "error": "usage limit"},
+    {"type": "turn.failed", "error": {"message": ["usage limit"]}},
+    {"type": "turn.failed", "error": {"message": "API error"}},
+    {"type": "result", "is_error": True, "terminal_reason": "rate_limit"},
+])
+def test_codex_only_terminal_limit_parks(tmp_path, event):
+    path = tmp_path / "agent.log"
+    write_stream_json_log(path, event, events=[CODEX_LIMIT])
+    assert detect_transient_exit(path, NOW, provider="codex") == (False, None)
 
 
 class TestDetectTransientExit:
@@ -846,7 +901,7 @@ def _write_script(path, body):
     path.chmod(0o755)
 
 
-def _resume_orchestrator(tmp_path, base_branch, refs=(101,), dry_run=False):
+def _resume_orchestrator(tmp_path, base_branch, refs=(101,), dry_run=False, provider="claude"):
     """Orchestrator pointed at an already-initialized state file, ready for init_or_resume()."""
     mock_bin = tmp_path / "mock-bin"
     mock_bin.mkdir(exist_ok=True)
@@ -856,8 +911,27 @@ def _resume_orchestrator(tmp_path, base_branch, refs=(101,), dry_run=False):
     return Orchestrator(
         "99999", 1, str(stories_file), str(mock_bin), str(tmp_path), base_branch,
         repo_root=make_host_repo(tmp_path / "host-repo", remote="upstream"),
-        dry_run=dry_run,
+        dry_run=dry_run, provider=provider,
     )
+
+
+@pytest.mark.parametrize("saved,requested", [("codex", "claude"), ("claude", "codex"), (None, "codex")])
+def test_provider_selection_and_resume(tmp_path, capsys, saved, requested):
+    first = _resume_orchestrator(tmp_path, "main", provider=saved or "claude")
+    first.init_or_resume()
+    path = Path(first.sm.state_file)
+    state = json.loads(path.read_text())
+    if saved is None:
+        del state["provider"]
+        path.write_text(json.dumps(state))
+    else:
+        assert state["provider"] == saved
+
+    resumed = _resume_orchestrator(tmp_path, "main", provider=requested)
+    resumed.init_or_resume()
+    assert resumed.provider == (saved or "claude")
+    assert json.loads(path.read_text())["provider"] == resumed.provider
+    assert f"using stored provider={resumed.provider}" in capsys.readouterr().err
 
 
 class TestBaseBranchPersistence:
@@ -1366,10 +1440,48 @@ class TestCheckCompletionsTransientExit:
         assert "COMPLETED:101" not in out
         assert "SKIPPED:" not in out
 
-    def test_rate_limit_exhaustion_keeps_the_draft_pr(self, tmp_path, capsys):
+    @pytest.mark.parametrize("resume", [False, True])
+    def test_codex_retry_preserves_worker_state(self, tmp_path, monkeypatch, resume):
+        class FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return NOW.astimezone(tz)
+
+        monkeypatch.setattr("orchestrate_epic.datetime", FixedDatetime)
+        monkeypatch.setenv("ORCHESTRATE_TRANSIENT_BACKOFF", "120")
+        orch, teardown = self._active_story_with_log(tmp_path, CODEX_LIMIT)
+        orch.provider = "codex"
+        state = tmp_path / "fully-implement-101.json"
+        state.write_text(json.dumps({"phase": "implementing", "draftPrNumber": 42}))
+        if resume:
+            orch._resume()
+        else:
+            orch.check_completions()
+
+        story = orch.sm.get_story(101)
+        assert story["status"] == "queued"
+        assert story["transientRetries"] == 1
+        assert story["holdsPreservedWork"] and story["containerId"] == "abc123"
+        assert not teardown.exists() and state.exists()
+        assert orch.sm.rate_limited_until() == story["notBefore"] == "2026-09-08T08:02:00Z"
+        assert orch.sm.next_queued_ref(now="2026-09-08T08:01:59Z") is None
+        assert orch.sm.next_queued_ref(now=story["notBefore"]) == 101
+
+    def test_codex_terminal_state_wins_over_limit(self, tmp_path):
+        orch, _ = self._active_story_with_log(tmp_path, CODEX_LIMIT)
+        orch.provider = "codex"
+        (tmp_path / "fully-implement-101.json").write_text(json.dumps(
+            {"phase": "complete", "prNumber": 42}))
+        orch.check_completions()
+        assert orch.sm.get_story(101)["status"] == "complete"
+
+    @pytest.mark.parametrize("provider", ["claude", "codex"])
+    def test_rate_limit_exhaustion_keeps_the_draft_pr(self, tmp_path, capsys, provider):
         """A pre-ready escalation must still report its draft PR, apart from prNumber."""
-        orch, _ = self._active_story_with_log(
-            tmp_path, self.RATE_LIMITED, transient_retries=MAX_TRANSIENT_RETRIES)
+        orch, teardown = self._active_story_with_log(
+            tmp_path, self.RATE_LIMITED if provider == "claude" else CODEX_LIMIT,
+            transient_retries=MAX_TRANSIENT_RETRIES)
+        orch.provider = provider
         (tmp_path / "fully-implement-101.json").write_text(json.dumps(
             {"phase": "implementing", "prNumber": None, "draftPrNumber": 42}))
 
@@ -1377,6 +1489,7 @@ class TestCheckCompletionsTransientExit:
 
         story = orch.sm.get_story(101)
         assert story["outcome"] == "rate_limit_exhausted"
+        assert teardown.read_text().strip() == f"{story['clonePath']} --keep-clone"
         assert story["prNumber"] is None
         assert story["draftPrNumber"] == 42
         out = capsys.readouterr().out
@@ -1572,16 +1685,20 @@ class TestLaunchStoryResume:
         story = orch.sm.get_story(101)
         assert self._argv(orch, args_file) == [
             story["clonePath"], "fully-implement-story", "101 main",
-            "--log", story["logFile"],
+            "--provider", "claude", "--log", story["logFile"],
         ]
 
     def test_relaunch_after_a_rate_limit_passes_resume_to_exec_skill(self, tmp_path, monkeypatch):
         orch, _, args_file = self._orchestrator(tmp_path, monkeypatch, inspect_running=True)
         self._preserved_clone(orch)
+        orch.provider = "codex"
 
         assert orch.launch_story(101) is True
 
-        assert self._argv(orch, args_file)[1:3] == ["fully-implement-story", "101 main --resume"]
+        assert self._argv(orch, args_file)[1:] == [
+            "fully-implement-story", "101 main --resume", "--provider", "codex",
+            "--log", orch.sm.get_story(101)["logFile"],
+        ]
 
     def test_failed_sweep_of_a_stopped_container_aborts_the_relaunch(
             self, tmp_path, monkeypatch, capsys):
@@ -3279,8 +3396,10 @@ class TestDryRun:
         orch.child_procs[ref].wait(timeout=10)
         orch.check_completions()
 
-    def test_dry_run_runs_smoke_instead_of_agent(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("provider", ["claude", "codex"])
+    def test_dry_run_runs_smoke_instead_of_agent(self, tmp_path, monkeypatch, provider):
         orch, calls = self._orchestrator(tmp_path, monkeypatch)
+        orch.provider = provider
 
         self._run_story_to_completion(orch)
 
@@ -3586,6 +3705,28 @@ class TestMainWiresThePushAccessCheck:
         orchestrate_epic.main()
         return constructed[0]
 
+    @pytest.mark.parametrize("extra,expected", [
+        ([], "claude"), (["--provider", "claude"], "claude"),
+        (["--provider", "codex"], "codex"),
+        (["--provider", "codex", "--dry-run"], "codex"),
+        (["--dry-run", "--provider", "codex"], "codex"),
+    ])
+    def test_provider_cli(self, tmp_path, monkeypatch, extra, expected):
+        kwargs = self._main(tmp_path, monkeypatch, *extra)
+        assert kwargs["provider"] == expected
+        assert kwargs["dry_run"] == ("--dry-run" in extra)
+
+    @pytest.mark.parametrize("extra", [
+        ["--provider"], ["--provider", "other"], ["--provider", "--dry-run"],
+        ["--provider", "codex", "--provider", "claude"], ["--bogus"],
+        ["--provider", "--dry-run", "codex"],
+    ])
+    def test_invalid_provider_cli(self, tmp_path, monkeypatch, capsys, extra):
+        with pytest.raises(SystemExit) as error:
+            self._main(tmp_path, monkeypatch, *extra)
+        assert error.value.code == 1
+        assert "--provider" in capsys.readouterr().err
+
     def test_a_real_run_checks_push_access(self, tmp_path, monkeypatch):
         import orchestrate_epic
 
@@ -3676,6 +3817,29 @@ class TestSuccessOutcomeWithDraftPr:
         monkeypatch.setattr(Orchestrator, "_pr_is_draft", lambda self, pr: draft)
         monkeypatch.setattr("orchestrate_epic.is_agent_process", lambda pid: False)
         return orch
+
+    @pytest.mark.parametrize("resume", [False, True])
+    @pytest.mark.parametrize("record,expected", [
+        ({"phase": "complete"}, "no_pr_created"),
+        ({"phase": "complete", "prNumber": 42}, "draft_pr"),
+        ({"phase": "implementing"}, None),
+    ])
+    def test_codex_pr_guards(self, tmp_path, monkeypatch, resume, record, expected):
+        orch = self._orch(tmp_path, monkeypatch, record, draft=True)
+        orch.provider = "codex"
+        log = tmp_path / "failed.log"
+        log.write_text("failed tool: ready for review")
+        orch.sm.update_story(101, logFile=str(log))
+        if resume:
+            orch._resume()
+        else:
+            orch.check_completions()
+        story = orch.sm.get_story(101)
+        if expected is None:
+            assert story["status"] == ("queued" if resume else "error")
+            assert story["outcome"] != "no_pr_created"
+        else:
+            assert story["outcome"] == expected
 
     def test_complete_with_draft_pr_escalates_and_skips_dependents(
             self, tmp_path, monkeypatch, capsys):

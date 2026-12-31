@@ -18,6 +18,7 @@ from orchestrate_bugs import (
     Orchestrator,
     determine_outcome,
     MAX_LAUNCH_ATTEMPTS,
+    main,
 )
 
 
@@ -474,7 +475,7 @@ class TestResumeResetDeadProcesses:
         # Mock determine_outcome to return error
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("error", "none", None),
+            lambda ref, log_file, container_id=None, **kwargs: ("error", "none", None),
         )
 
         orch._resume()
@@ -731,7 +732,7 @@ def join_launch_threads(orch, timeout=10):
         t.join(timeout=timeout)
 
 
-def make_orch(tmp_path, refs, concurrency):
+def make_orch(tmp_path, refs, concurrency, provider="claude"):
     """Build an Orchestrator with initialized state over the given refs."""
     orch = Orchestrator(
         concurrency=concurrency,
@@ -739,11 +740,12 @@ def make_orch(tmp_path, refs, concurrency):
         script_dir=str(tmp_path),
         state_dir=str(tmp_path),
         base_branch="main",
+        provider=provider,
         # A sandbox host repo whose `main` is current keeps the launch's
         # base-branch fetch offline and off the developer's own clone.
         repo_root=make_host_repo(tmp_path / "host-repo", remote="upstream"),
     )
-    orch.sm.init_from_bugs(concurrency, make_bugs(refs), orch.base_dir)
+    orch.sm.init_from_bugs(concurrency, make_bugs(refs), orch.base_dir, provider=provider)
     return orch
 
 
@@ -800,7 +802,7 @@ class TestCompletionsReapedDuringInFlightLaunch:
         monkeypatch.setattr(orch, "_teardown", lambda path: True)
         monkeypatch.setattr(
             orchestrate_bugs, "determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("complete", "55", None),
+            lambda ref, log_file, container_id=None, **kwargs: ("complete", "55", None),
         )
 
         release = threading.Event()
@@ -1204,7 +1206,7 @@ class TestFailedTeardownKeepsBugOutOfCirculation:
         orch.sm.update_bug(101, status="active", pid=99999, containerId="abc123")
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: (outcome, pr, None),
+            lambda ref, log_file, container_id=None, **kwargs: (outcome, pr, None),
         )
 
         orch.check_completions()
@@ -1219,7 +1221,7 @@ class TestFailedTeardownKeepsBugOutOfCirculation:
         orch.sm.update_bug(101, status="active", pid=99999, containerId="abc123")
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("complete", "none", None),
+            lambda ref, log_file, container_id=None, **kwargs: ("complete", "none", None),
         )
 
         orch.check_completions()
@@ -1233,7 +1235,7 @@ class TestFailedTeardownKeepsBugOutOfCirculation:
         orch.sm.update_bug(101, status="active", pid=99999)
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("complete", "42", None),
+            lambda ref, log_file, container_id=None, **kwargs: ("complete", "42", None),
         )
 
         orch.check_completions()
@@ -1488,9 +1490,83 @@ class TestBaseBranchPersistence:
         assert json.loads(Path(again.sm.state_file).read_text())["baseBranch"] == "develop"
 
 
+class TestBugProvider:
+    @pytest.mark.parametrize("args, expected", [
+        ([], "claude"), (["--provider", "claude"], "claude"),
+        (["--provider", "codex"], "codex"),
+    ])
+    def test_fresh_run_replaces_completed_state(self, tmp_path, monkeypatch, args, expected):
+        bugs = tmp_path / "bugs.json"
+        bugs.write_text(json.dumps(make_bugs([101])))
+        first = Orchestrator(1, bugs, tmp_path, tmp_path, "main",
+                             provider="codex" if expected == "claude" else "claude")
+        first.init_or_resume()
+        first.sm.set_phase("complete")
+        monkeypatch.setenv("ORCHESTRATE_STATE_DIR", str(tmp_path))
+        monkeypatch.setattr(sys, "argv", ["script", "1", str(bugs), *args])
+        monkeypatch.setattr("orchestrate_bugs.Orchestrator.run", Orchestrator.init_or_resume)
+        main()
+        assert json.loads(Path(first.sm.state_file).read_text())["provider"] == expected
+
+    @pytest.mark.parametrize("args", [
+        ["--provider"], ["--provider", "other"], ["--dry-run"],
+        ["--provider", "claude", "--provider", "codex"],
+    ])
+    def test_bad_flags(self, monkeypatch, args, capsys):
+        monkeypatch.setattr(sys, "argv", ["script", "1", "unused", *args])
+        monkeypatch.setattr("orchestrate_bugs.Orchestrator.run", lambda self: pytest.fail("invalid flags"))
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 1
+        assert "Usage" in capsys.readouterr().err
+
+    def test_legacy_container_state_resumes_as_claude(self, tmp_path):
+        first = make_orch(tmp_path, [101], 1)
+        state = Path(first.sm.state_file)
+        data = json.loads(state.read_text())
+        del data["provider"]
+        state.write_text(json.dumps(data))
+        again = Orchestrator(1, "unused", tmp_path, tmp_path, "main", provider="codex")
+        again.init_or_resume()
+        assert again.provider == "claude"
+        assert json.loads(state.read_text())["provider"] == "claude"
+
+    @pytest.mark.parametrize("resume", [True, False])
+    @pytest.mark.parametrize("record, draft, outcome, status", [
+        (None, False, "escalated", "escalated"),
+        ({"phase": "working", "draftPrNumber": 77}, False, "escalated", "escalated"),
+        ({"phase": "working", "prNumber": 42}, False, "escalated", "escalated"),
+        ({"phase": "already-closed"}, False, "already_closed", "complete"),
+        ({"phase": "complete"}, False, "no_pr_created", "error"),
+        ({"phase": "complete", "prNumber": 42}, True, "draft_pr", "escalated"),
+        ({"phase": "complete", "prNumber": 42}, False, "complete", "complete"),
+    ])
+    def test_codex_outcomes(self, tmp_path, monkeypatch, resume, record, draft, outcome, status):
+        orch = make_orch(tmp_path, [101], 1, provider="codex")
+        log = tmp_path / "worker.log"
+        log.write_text('{"output":"ready for review"}\n{"type":"error","message":"usage limit"}\n')
+        orch.sm.update_bug(101, status="active", logFile=str(log))
+        if record:
+            (tmp_path / "fix-and-remediate-101.json").write_text(json.dumps(record))
+        if resume:
+            orch = Orchestrator(1, "unused", tmp_path, tmp_path, "main", provider="claude")
+        monkeypatch.setattr(orch, "_teardown", lambda path: True)
+        monkeypatch.setattr(orch, "_pr_is_draft", lambda pr: draft)
+        if resume:
+            orch.init_or_resume()
+        else:
+            orch.check_completions()
+        assert orch.provider == "codex"
+        bug = orch.sm.get_bug(101)
+        assert (bug["status"], bug["outcome"]) == (status, outcome)
+        assert bug["draftPrNumber"] == (record or {}).get("draftPrNumber")
+        assert bug["prNumber"] == (record or {}).get("prNumber")
+
+
 class TestBugAgentRunsThroughExecSkill:
-    def test_bug_agent_runs_through_exec_skill(self, tmp_path, monkeypatch):
-        orch = make_orch(tmp_path, [101], concurrency=1)
+    @pytest.mark.parametrize("provider", ["claude", "codex"])
+    def test_bug_agent_runs_through_exec_skill(self, tmp_path, monkeypatch, provider):
+        orch = make_orch(tmp_path, [101], concurrency=1, provider=provider)
         orch.sm.update_bug(101, status="launching")
         bug = orch.sm.get_bug(101)
 
@@ -1522,7 +1598,7 @@ class TestBugAgentRunsThroughExecSkill:
 
         assert popen_calls == [[
             str(tmp_path / "exec-skill.sh"), bug["clonePath"],
-            "fix-and-remediate-bug", "101 main", "--log", bug["logFile"],
+            "fix-and-remediate-bug", "101 main", "--provider", provider, "--log", bug["logFile"],
         ]]
         assert orch.sm.get_bug(101)["containerId"] == "abc123"
 
@@ -1682,7 +1758,7 @@ class TestFailedTeardownBlocksARetry:
         monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("error", "none", None),
+            lambda ref, log_file, container_id=None, **kwargs: ("error", "none", None),
         )
         monkeypatch.setattr(orch, "_teardown", lambda path: False)
 
@@ -1709,7 +1785,7 @@ class TestResumeMapsAlreadyClosedToComplete:
         monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None:
+            lambda ref, log_file, container_id=None, **kwargs:
                 ("already_closed", "none", None),
         )
         monkeypatch.setattr(orch, "_teardown", lambda path: True)
@@ -1893,17 +1969,17 @@ class TestTeardownSavesUnpushedWork:
         assert orch.sm.get_bug(101)["savedRefs"] == first
         assert len(_host_saved_refs(orch)) == len(first)
 
-    def test_escalated_completion_saves_the_work(self, tmp_path, monkeypatch, capsys):
-        orch = make_orch(tmp_path, [101], concurrency=1)
+    @pytest.mark.parametrize("provider", ["claude", "codex"])
+    def test_escalated_completion_saves_the_work(self, tmp_path, monkeypatch, capsys, provider):
+        orch = make_orch(tmp_path, [101], concurrency=1, provider=provider)
         clone = _clone_of_host(orch)
         _commit_fix(clone)
         _fake_teardown(tmp_path)
         orch.sm.update_bug(101, status="active", pid=99999)
         monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
-        monkeypatch.setattr(
-            "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("escalated", "none", None),
-        )
+        if provider == "claude":
+            (tmp_path / "fix-and-remediate-101.json").write_text('{"phase":"escalated"}')
+        # Codex exits without writing a result.
 
         orch.check_completions()
 
@@ -2144,7 +2220,7 @@ class TestPushAccessGate:
         monkeypatch.setattr("orchestrate_bugs.is_agent_process", lambda pid: False)
         monkeypatch.setattr(
             "orchestrate_bugs.determine_outcome",
-            lambda ref, log_file, container_id=None, state_dir="/tmp", draft_out=None: ("complete", "77", None),
+            lambda ref, log_file, container_id=None, **kwargs: ("complete", "77", None),
         )
         monkeypatch.setattr(orch, "_teardown", lambda path: True)
 

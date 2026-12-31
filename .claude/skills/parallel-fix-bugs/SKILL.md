@@ -1,7 +1,7 @@
 ---
 name: parallel-fix-bugs
 description: Fix all open bugs in parallel - up to N bugs concurrently. N > 1 runs each bug in an isolated devcontainer (default); N = 1 or --worktrees runs each in a git worktree slot
-argument-hint: "[N] [--worktrees] [filter flags] [--yes]"
+argument-hint: "[N] [--worktrees] [--provider claude|codex] [filter flags] [--yes]"
 disable-model-invocation: true  # human-only: unattended sweep orchestrator - a model spawning this creates two owners for the same bugs
 allowed-tools:
   - Agent
@@ -58,7 +58,15 @@ If the first whitespace-separated token of `$ARGUMENTS` is an integer, use it as
 
 `N` must be an integer in the range **1-5** (inclusive). Validate before doing anything else and report clearly if the value is invalid. The Python orchestrator enforces the same limit.
 
-The run's **mode** is `worktree` when `N` = 1 or the flag `--worktrees` is present, otherwise `container`. `--worktrees` is this skill's own flag: strip it from the arguments before the remaining flags go to the selector, which would reject it.
+The run's **mode** is `worktree` when `N` = 1 or the flag `--worktrees` is present, otherwise `container`.
+Strip `--worktrees` and both tokens of `--provider claude|codex` before parsing sweep options
+or calling the selector. Reject a missing or invalid provider value and reject `--dry-run`.
+In worktree mode ignore the provider and keep the existing agent slots. For new container
+runs set `<provider>` to the explicit value or, if omitted, the invoking client
+(Claude Code → `claude`, Codex → `codex`). For example, `/parallel-fix-bugs 2 --refs 12`
+follows the client. With `/parallel-fix-bugs 2 --provider claude --refs 12` either client
+launches Claude and the selector gets only `--refs 12`. Require a supervised single-story
+pilot (#591) before wider unattended Codex use.
 
 If `N` > 3, warn:
 > "Warning: N=<N> may exceed account rate limits. Recommended max is 3."
@@ -66,6 +74,10 @@ If `N` > 3, warn:
 **Substrate check, container mode only.** `docker info` must succeed; the five scripts `scripts/devcontainer/{launch,prepare-clone,exec,exec-skill,teardown}.sh` must exist and be executable; and `npx --yes @devcontainers/cli@<DEVCONTAINER_MIN_VERSION from scripts/devcontainer/launch.sh> --version` must succeed. GitHub push access needs no check here: the orchestrator verifies the container token (`CHOLOBOTS_CONTAINER_GH_TOKEN`, else the host `GH_TOKEN`) with GitHub before its first launch and exits 3 when it cannot push (Step 3'), and `launch.sh --require-push-access` re-checks inside every container. If anything is missing, stop, name it, and suggest re-invoking with `--worktrees`. Never fall back to worktree mode silently. Both modes need `git remote get-url upstream` to name `MrsBohemian/Cholobots`.
 
 **Resume check.** If `/tmp/parallel-fix-bugs.json` exists with `phase` == `running`, this is a resume. Read its `mode` first (a file with no `mode` is a worktree run). If it differs from this invocation's mode, stop and say: `/tmp/parallel-fix-bugs.json was written by <mode> mode; re-invoke with the same mode, or delete the file`. Otherwise skip Step 2, report the stored options (worktree mode: the state file's `options`; container mode: `/tmp/parallel-fix-bugs/sweep-options.json`), and go to Step 3 (worktree mode) or Step 3' (container mode, which re-invokes the orchestrator; it resumes from its own state and ignores the input file). Filters are not re-applied on resume. Otherwise parse the remaining arguments per [`../shared/bug-sweep-options.md`](../shared/bug-sweep-options.md).
+
+On a container resume use the stored `provider` for `<provider>`, even over an explicit
+override. A missing field means `claude`. Report any ignored override. A completed sweep
+starts fresh and takes the new selection.
 
 ## Step 2: Select bugs
 
@@ -180,14 +192,15 @@ When no bug is `queued`, `launching` or `active`: set `phase = "complete"` and p
 ## Step 3' (container mode): prepare input and run the orchestrator
 
 1. `mkdir -p /tmp/parallel-fix-bugs`.
-2. Write `selected` to `/tmp/parallel-fix-bugs/bugs-input.json` as a JSON array of `{"ref", "id", "subject"}` objects, in `selected` order. The orchestrator launches queued bugs in input order, so the array order is the only priority signal it receives. Also write `/tmp/parallel-fix-bugs/sweep-options.json` as `{"options", "rawFlags", "urgentRefs"}`.
+2. On resume keep the existing input and sweep options and proceed to item 3. On a fresh run write `selected` to `/tmp/parallel-fix-bugs/bugs-input.json` as a JSON array of `{"ref", "id", "subject"}` objects, in `selected` order. The orchestrator launches queued bugs in input order, so the array order is the only priority signal it receives. Also write `/tmp/parallel-fix-bugs/sweep-options.json` as `{"options", "rawFlags", "urgentRefs"}`.
 3. Run the orchestrator **detached via nohup** so it survives session timeouts. Export `BASE_BRANCH=<branch>` first when the bugs' base is not `main` (the orchestrator fetches it from `upstream` into the host repo before each launch, refuses a stale checked-out copy, and passes it to every worker as the second argument of `fix-and-remediate-bug`):
    ```bash
-   nohup python3 scripts/devcontainer/orchestrate_bugs.py <N> /tmp/parallel-fix-bugs/bugs-input.json \
+   nohup python3 scripts/devcontainer/orchestrate_bugs.py <N> /tmp/parallel-fix-bugs/bugs-input.json --provider <provider> \
      > /tmp/parallel-fix-bugs/orchestrator.log 2>&1 &
    echo "PID: $!"
    ```
-   Note the PID. An exit of 1 right away (bad concurrency or a missing input file) is explained in the log. Exit 2 means the state file was written by the other mode, or a signal stopped the run (a signal still emits a `DONE` line). Exit 3 means the containers would have no GitHub push access: neither `CHOLOBOTS_CONTAINER_GH_TOKEN` nor `GH_TOKEN` is set, or GitHub rejected the token or says it cannot push to `MrsBohemian/Cholobots`. The log has a `PUSH_ACCESS_FAIL:<reason>` line; no further bug was launched, running ones were collected, and the state file stays `running`, so re-invoking after fixing the token resumes. The check runs only before a launch, so a resume with nothing left to launch never needs a token.
+   Note the PID. Once initialized, verify the top-level `provider` in the state file
+   (legacy default `claude`) and report it with the PID. An exit of 1 right away (bad concurrency or a missing input file) is explained in the log. Exit 2 means the state file was written by the other mode, or a signal stopped the run (a signal still emits a `DONE` line). Exit 3 means the containers would have no GitHub push access: neither `CHOLOBOTS_CONTAINER_GH_TOKEN` nor `GH_TOKEN` is set, or GitHub rejected the token or says it cannot push to `MrsBohemian/Cholobots`. The log has a `PUSH_ACCESS_FAIL:<reason>` line; no further bug was launched, running ones were collected, and the state file stays `running`, so re-invoking after fixing the token resumes. The check runs only before a launch, so a resume with nothing left to launch never needs a token.
 4. Start monitoring with `/loop` and note the **job ID** it returns:
    ```
    /loop 5m Check orchestrator status: tail -5 /tmp/parallel-fix-bugs/orchestrator.log; wc -c /tmp/parallel-fix-bugs/bug-*.log 2>/dev/null; if ps -p <PID> > /dev/null 2>&1; then echo "orchestrator alive"; elif grep -m1 '^PUSH_ACCESS_FAIL:' /tmp/parallel-fix-bugs/orchestrator.log; then echo "CREDENTIAL ERROR: proceed to Step 4"; else PHASE=$(python3 -c "import json; print(json.load(open('/tmp/parallel-fix-bugs.json')).get('phase','unknown'))" 2>/dev/null); echo "orchestrator DEAD, phase: $PHASE"; [ "$PHASE" != "running" ] && echo "TERMINAL: proceed to Step 4"; fi

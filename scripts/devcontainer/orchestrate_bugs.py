@@ -1,7 +1,7 @@
 # ABOUTME: Deterministic state machine for parallel bug fixing across devcontainers.
 # ABOUTME: Manages launch/monitor/teardown lifecycle; emits machine-parseable events on stdout.
 """
-Usage: python3 orchestrate_bugs.py <concurrency> <bugs-json-file>
+Usage: python3 orchestrate_bugs.py <concurrency> <bugs-json-file> [--provider claude|codex]
 
 Each bug runs in its own devcontainer (launch.sh), with its own Docker-in-Docker
 daemon and its own local Supabase stack, and the bug agent is started through
@@ -119,6 +119,7 @@ class BugsState(TypedDict):
     mode: NotRequired[str]
     concurrency: int
     baseBranch: str
+    provider: str
     phase: str
     baseDir: str
     bugs: list[BugRecord]
@@ -167,13 +168,14 @@ class StateManager:
     def exists(self):
         return os.path.exists(self.state_file)
 
-    def init_from_bugs(self, concurrency, bugs, base_dir, base_branch="main"):
+    def init_from_bugs(self, concurrency, bugs, base_dir, base_branch="main", provider="claude"):
         """Initialize state from a list of bug dicts."""
         with self._lock:
             self._state = {
                 "mode": STATE_MODE,
                 "concurrency": concurrency,
                 "baseBranch": base_branch,
+                "provider": provider,
                 "phase": "running",
                 "baseDir": str(base_dir),
                 "bugs": [
@@ -283,7 +285,8 @@ def _classify_phase(phase, pr):
     return None, None
 
 
-def determine_outcome(ref, log_file, container_id=None, state_dir="/tmp", draft_out=None):
+def determine_outcome(ref, log_file, container_id=None, state_dir="/tmp", draft_out=None,
+                      provider="claude"):
     """Determine the outcome of a completed bug-fix process.
 
     Returns (outcome, pr_number, escalation_reason). escalation_reason is
@@ -350,8 +353,12 @@ def determine_outcome(ref, log_file, container_id=None, state_dir="/tmp", draft_
             except (json.JSONDecodeError, OSError):
                 pass
 
-    # Fallback: scan log tail
-    if outcome == "error" and log_file:
+    # Codex tool output may quote success text. An interrupted bug needs
+    # attention even when no PR was recorded, including on resume.
+    if provider == "codex" and outcome == "error":
+        return "escalated", pr_number, "no terminal Codex state"
+
+    if provider == "claude" and outcome == "error" and log_file:
         # Bounded read from the end: agent logs run to tens of MB and several
         # bugs finish concurrently, so never load the whole file.
         lower_tail = "".join(read_log_tail(log_file, 100)).lower()
@@ -367,7 +374,8 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
     """Main orchestrator state machine for parallel bug fixing."""
 
     def __init__(self, concurrency, bugs_file, script_dir, state_dir, base_branch,
-                 repo_root=None, push_access_check=None, taiga_comment_script=None):
+                 repo_root=None, push_access_check=None, taiga_comment_script=None,
+                 provider="claude"):
         self.concurrency = concurrency
         # main() passes container_push_access_problem and scripts/taiga-comment.sh;
         # None disables each (tests).
@@ -378,6 +386,7 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
         self.script_dir = Path(script_dir)
         self.state_dir = Path(state_dir)
         self.base_branch = base_branch
+        self.provider = provider
         # The host repo launch.sh clones from (and _run_git targets): by
         # default the checkout this script lives in, not the cwd.
         self.repo_root = Path(repo_root) if repo_root else Path(__file__).resolve().parents[2]
@@ -784,10 +793,14 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
                         f"using stored baseBranch={stored_base_branch}"
                     )
                     self.base_branch = stored_base_branch
-                # Backfill the key into an older state file that lacks it.
-                if self.sm.state.get("baseBranch") != stored_base_branch:
-                    self.sm.state["baseBranch"] = stored_base_branch
-                    self.sm.save()
+                # Container runs predating provider selection always used Claude.
+                stored_provider = self.sm.state.get("provider", "claude")
+                if stored_provider != self.provider:
+                    log(f"Ignoring provider={self.provider}; using stored provider={stored_provider}")
+                    self.provider = stored_provider
+                self.sm.state["baseBranch"] = stored_base_branch
+                self.sm.state["provider"] = stored_provider
+                self.sm.save()
                 self._resume()
                 return
 
@@ -800,7 +813,8 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             bugs = json.load(f)
 
         self.base_dir.mkdir(parents=True, exist_ok=True)
-        self.sm.init_from_bugs(self.concurrency, bugs, self.base_dir, self.base_branch)
+        self.sm.init_from_bugs(self.concurrency, bugs, self.base_dir, self.base_branch,
+                               provider=self.provider)
         total = len(bugs)
         emit(f"INIT:{total}:{self.concurrency}")
 
@@ -818,7 +832,7 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             draft_out = {}
             outcome, pr, esc_reason = determine_outcome(
                 ref, bug.get("logFile"), bug.get("containerId"),
-                state_dir=str(self.state_dir), draft_out=draft_out,
+                state_dir=str(self.state_dir), draft_out=draft_out, provider=self.provider,
             )
             draft_pr = self._draft_pr_value(ref, draft_out.get("draftPrNumber", "none"))
 
@@ -1028,7 +1042,8 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             str(Path(self.script_dir) / "exec-skill.sh"), clone_path,
             # The second word is the base the worker branches from and opens its
             # PR against; without it the skill falls back to upstream/main.
-            "fix-and-remediate-bug", f"{ref} {self.base_branch}", "--log", log_file,
+            "fix-and-remediate-bug", f"{ref} {self.base_branch}",
+            "--provider", self.provider, "--log", log_file,
         ]
         try:
             proc = subprocess.Popen(
@@ -1089,7 +1104,7 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
             draft_out = {}
             outcome, pr, esc_reason = determine_outcome(
                 ref, bug.get("logFile"), bug.get("containerId"),
-                state_dir=str(self.state_dir), draft_out=draft_out,
+                state_dir=str(self.state_dir), draft_out=draft_out, provider=self.provider,
             )
             draft_pr = self._draft_pr_value(ref, draft_out.get("draftPrNumber", "none"))
 
@@ -1224,9 +1239,16 @@ class Orchestrator(HostRepoBaseMixin, PushAccessGateMixin):
 
 
 def main():
-    if len(sys.argv) < 3:
+    match sys.argv[3:]:
+        case []:
+            provider = "claude"
+        case ["--provider", value]:
+            provider = value
+        case _:
+            provider = None
+    if len(sys.argv) < 3 or provider not in ("claude", "codex"):
         print(
-            "Usage: orchestrate_bugs.py <concurrency> <bugs-json-file>",
+            "Usage: orchestrate_bugs.py <concurrency> <bugs-json-file> [--provider claude|codex]",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -1256,6 +1278,7 @@ def main():
     orchestrator = Orchestrator(
         concurrency, bugs_file, script_dir, state_dir, base_branch,
         repo_root=os.environ.get("ORCHESTRATE_REPO_ROOT"),
+        provider=provider,
         push_access_check=container_push_access_problem,
         taiga_comment_script=Path(__file__).resolve().parents[1] / "taiga-comment.sh",
     )

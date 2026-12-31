@@ -2,6 +2,7 @@
 # ABOUTME: Fakes launch.sh, prepare-clone.sh, exec.sh, exec-skill.sh, teardown.sh and docker, so no Docker, network or hosted service is touched.
 import json
 import os
+from pathlib import Path
 import shlex
 import signal
 import subprocess
@@ -81,7 +82,7 @@ def tmp_env(tmp_path, monkeypatch):
     )
     (mock_bin / "prepare-clone.sh").chmod(0o755)
 
-    # Mock exec-skill.sh: the real one expands the skill and runs claude inside the
+    # Mock exec-skill.sh: the real one expands the skill and runs the selected agent in the
     # container. This one records the call, then pipes "<prompt prefix> <args>" into
     # the `claude` stand-in below (the agent), writing its output to --log (truncating it, as the real script does) and
     # propagating its exit code. Rewrite `claude` to change what the agent does.
@@ -89,11 +90,16 @@ def tmp_env(tmp_path, monkeypatch):
     (mock_bin / "exec-skill.sh").write_text(
         '#!/usr/bin/env bash\n'
         'CLONE_PATH="$1"; SKILL="$2"; ARGS="$3"; shift 3\n'
-        'LOG=/dev/null\n'
+        'LOG=/dev/null; PROVIDER=\n'
         'while [ "$#" -gt 0 ]; do\n'
-        '    case "$1" in --log) LOG="$2"; shift 2;; *) shift;; esac\n'
+        '    [[ $# -ge 2 ]] || exit 2\n'
+        '    case "$1" in\n'
+        '        --log) LOG="$2"; shift 2;;\n'
+        '        --provider) PROVIDER="$2"; shift 2;;\n'
+        '        *) exit 2;;\n'
+        '    esac\n'
         'done\n'
-        f'echo "$SKILL|$ARGS" >> "{calls_log}"\n'
+        f'echo "$SKILL|$ARGS|$PROVIDER" >> "{calls_log}"\n'
         'case "$SKILL" in\n'
         '    fix-and-remediate-bug) PROMPT="Fix bug $ARGS";;\n'
         '    *) PROMPT="Implement story $ARGS";;\n'
@@ -172,6 +178,14 @@ def tmp_env(tmp_path, monkeypatch):
     yield env
     unhandled = gh_unhandled.read_text() if gh_unhandled.exists() else ""
     assert not unhandled, f"orchestrator made gh calls the fake does not answer:\n{unhandled}"
+
+
+@pytest.fixture
+def interrupted_agent(tmp_env):
+    """A failed worker quotes success without writing any completion state."""
+    (Path(tmp_env["mock_bin"]) / "claude").write_text(
+        '#!/usr/bin/env bash\ncat >/dev/null\necho "PR is ready for review"\nexit 1\n'
+    )
 
 
 def run_orchestrator(tmp_env, stories_file, concurrency=2, epic_ref="99999",
@@ -1522,11 +1536,14 @@ class TestRateLimitedAgentExit:
             json.dump(stories, f)
         return stories_file
 
-    def _make_rate_limiting_claude(self, tmp_env, ref, failures):
-        """Mock claude that rate-limits story `ref` for its first `failures` runs
+    def _make_rate_limiting_agent(self, tmp_env, ref, failures, provider):
+        """Mock agent that rate-limits story `ref` for its first `failures` runs
         and records every prompt it receives. Later runs complete normally,
         exactly like the default tmp_env mock.
         """
+        limit = self.RATE_LIMIT_RESULT if provider == "claude" else (
+            '{"type":"turn.failed","error":{"message":"rate_limit_exceeded"}}'
+        )
         counter_file = os.path.join(tmp_env["tmp_path"], f"agent-counter-{ref}")
         prompts_file = os.path.join(tmp_env["tmp_path"], "prompts.log")
         claude = os.path.join(tmp_env["mock_bin"], "claude")
@@ -1543,7 +1560,7 @@ class TestRateLimitedAgentExit:
                 f'    echo "$COUNT" > "{counter_file}"\n'
                 f'    if [[ "$COUNT" -le {failures} ]]; then\n'
                 '        echo \'{"type":"system","subtype":"init"}\'\n'
-                f"        echo {shlex.quote(self.RATE_LIMIT_RESULT)}\n"
+                f"        echo {shlex.quote(limit)}\n"
                 '        exit 1\n'
                 '    fi\n'
                 'fi\n'
@@ -1591,13 +1608,15 @@ class TestRateLimitedAgentExit:
         os.chmod(os.path.join(tmp_env["mock_bin"], "docker"), 0o755)
         return call_log
 
-    def test_rate_limited_story_resumes_in_place_and_completes(self, tmp_env):
+    @pytest.mark.parametrize("provider", ["claude", "codex"])
+    def test_rate_limited_story_resumes_in_place_and_completes(self, tmp_env, provider):
         stories_file = self._dependent_pair(tmp_env)
-        prompts_file = self._make_rate_limiting_claude(tmp_env, 101, failures=1)
+        prompts_file = self._make_rate_limiting_agent(tmp_env, 101, failures=1, provider=provider)
         call_log = self._record_launch_and_teardown_calls(tmp_env)
 
         stdout, stderr, code = run_orchestrator(
             tmp_env, stories_file, concurrency=2,
+            extra_args=["--provider", provider],
             extra_env={
                 "ORCHESTRATE_TRANSIENT_BACKOFF": "1",
                 "PATH": f"{tmp_env['mock_bin']}{os.pathsep}{os.environ['PATH']}",
@@ -1615,6 +1634,12 @@ class TestRateLimitedAgentExit:
 
         with open(tmp_env["state_file"]) as f:
             state = json.load(f)
+        assert state["provider"] == provider
+        assert Path(tmp_env["calls_log"]).read_text().splitlines() == [
+            f"fully-implement-story|101 main|{provider}",
+            f"fully-implement-story|101 main --resume|{provider}",
+            f"fully-implement-story|102 main|{provider}",
+        ]
         story_101 = next(s for s in state["stories"] if s["ref"] == 101)
         assert story_101["status"] == "complete"
         assert story_101["transientRetries"] == 1
@@ -1642,7 +1667,8 @@ class TestContainerModeWiring:
     """The orchestrators run each item through exec-skill.sh in a
     container, and record the mode that wrote the state file."""
 
-    def test_two_stories_concurrency_two_complete(self, tmp_env):
+    @pytest.mark.parametrize("provider", ["claude", "codex"])
+    def test_two_stories_concurrency_two_complete(self, tmp_env, provider):
         stories = [
             {"ref": 101, "id": 1001, "subject": "First story"},
             {"ref": 102, "id": 1002, "subject": "Second story"},
@@ -1651,7 +1677,9 @@ class TestContainerModeWiring:
         with open(stories_file, "w") as f:
             json.dump(stories, f)
 
-        stdout, stderr, code = run_orchestrator(tmp_env, stories_file, concurrency=2)
+        stdout, stderr, code = run_orchestrator(
+            tmp_env, stories_file, concurrency=2, extra_args=["--provider", provider],
+        )
         events = parse_events(stdout)
 
         assert code == 0, stderr
@@ -1659,16 +1687,30 @@ class TestContainerModeWiring:
         with open(tmp_env["state_file"]) as f:
             state = json.load(f)
         assert state["mode"] == "container"
+        assert state["provider"] == provider
+        assert sorted(Path(tmp_env["calls_log"]).read_text().splitlines()) == [
+            f"fully-implement-story|101 main|{provider}",
+            f"fully-implement-story|102 main|{provider}",
+        ]
         for story in state["stories"]:
+            assert not Path(story["clonePath"]).exists()
             assert story["containerId"].startswith("mock-container-story-")
             assert story["clonePath"] and story["logFile"]
+
+    def test_codex_success_text_without_state_is_an_error(self, tmp_env, interrupted_agent):
+        stdout, stderr, code = run_orchestrator(
+            tmp_env, tmp_env["stories_1"], concurrency=1, extra_args=["--provider", "codex"],
+        )
+        events = parse_events(stdout)
+        assert ("COMPLETED", "101:error:none") in events, stderr
+        assert events[-1] == ("DONE", "0:0:1:0")
 
     def test_agent_runs_through_exec_skill_with_base_branch(self, tmp_env):
         run_orchestrator(tmp_env, tmp_env["stories_1"], concurrency=1)
 
         with open(tmp_env["calls_log"]) as f:
             calls = [line.strip() for line in f if line.strip()]
-        assert calls == ["fully-implement-story|101 main"]
+        assert calls == ["fully-implement-story|101 main|claude"]
 
     def test_rate_limited_story_relaunches_with_resume(self, tmp_env):
         counter_file = os.path.join(tmp_env["tmp_path"], "agent-counter")
@@ -1702,8 +1744,8 @@ class TestContainerModeWiring:
         with open(tmp_env["calls_log"]) as f:
             calls = [line.strip() for line in f if line.strip()]
         assert calls == [
-            "fully-implement-story|101 main",
-            "fully-implement-story|101 main --resume",
+            "fully-implement-story|101 main|claude",
+            "fully-implement-story|101 main --resume|claude",
         ]
 
 
@@ -1748,7 +1790,8 @@ class TestDryRun:
 class TestBugsOrchestrator:
     """orchestrate_bugs.py runs fix-and-remediate-bug through exec-skill.sh."""
 
-    def test_bugs_orchestrator_two_bugs_complete(self, tmp_env):
+    @pytest.mark.parametrize("provider", ["claude", "codex"])
+    def test_bugs_orchestrator_two_bugs_complete(self, tmp_env, provider):
         with open(os.path.join(tmp_env["mock_bin"], "claude"), "w") as f:
             f.write(
                 '#!/usr/bin/env bash\n'
@@ -1758,27 +1801,49 @@ class TestBugsOrchestrator:
                 ' > "${ORCHESTRATE_STATE_DIR:-/tmp}/fix-and-remediate-${REF}.json"\n'
             )
         os.chmod(os.path.join(tmp_env["mock_bin"], "claude"), 0o755)
-        bugs_file = os.path.join(tmp_env["tmp_path"], "bugs.json")
-        with open(bugs_file, "w") as f:
-            json.dump([
-                {"ref": 201, "id": 2001, "subject": "First bug"},
-                {"ref": 202, "id": 2002, "subject": "Second bug"},
-            ], f)
+        events, state = self._run_bugs(tmp_env, provider, [201, 202])
+        assert events[-1] == ("DONE", "2:0:0")
+        with open(tmp_env["calls_log"]) as f:
+            calls = sorted(line.strip() for line in f if line.strip())
+        assert calls == [
+            f"fix-and-remediate-bug|201 main|{provider}",
+            f"fix-and-remediate-bug|202 main|{provider}",
+        ]
+        assert all(not Path(bug["clonePath"]).exists() for bug in state["bugs"])
 
+    def test_interrupted_codex_escalates_and_keeps_unsaved_work(self, tmp_env, interrupted_agent):
+        mock_bin = Path(tmp_env["mock_bin"])
+        # A broken git directory makes saving the clone fail locally.
+        with (mock_bin / "prepare-clone.sh").open("a") as f:
+            f.write('mkdir -p "$1/.git"\necho unfinished > "$1/work"\n')
+        events, state = self._run_bugs(tmp_env, "codex", [201])
+        assert ("COMPLETED", "201:escalated:none") in events
+        assert events[-1] == ("DONE", "0:1:0")
+        bug, = state["bugs"]
+        assert bug["status"] == "escalated"
+        assert bug["cloneKept"]
+        assert (Path(bug["clonePath"]) / "work").read_text().strip() == "unfinished"
+        assert Path(tmp_env["calls_log"]).read_text().splitlines() == [
+            "fix-and-remediate-bug|201 main|codex"
+        ]
+
+    def _run_bugs(self, tmp_env, provider, refs):
+        bugs_file = Path(tmp_env["tmp_path"]) / "bugs.json"
+        bugs_file.write_text(json.dumps([
+            {"ref": ref, "id": 1800 + ref, "subject": f"Bug {ref}"} for ref in refs
+        ]))
         env = os.environ.copy()
         env["ORCHESTRATE_SCRIPT_DIR"] = tmp_env["mock_bin"]
         env["ORCHESTRATE_STATE_DIR"] = tmp_env["tmp_path"]
         env["POLL_INTERVAL"] = "1"
         result = subprocess.run(
-            [sys.executable, ORCHESTRATE_BUGS, "2", bugs_file],
+            [sys.executable, ORCHESTRATE_BUGS, "2", bugs_file, "--provider", provider],
             capture_output=True, text=True, timeout=60, env=env,
         )
         events = parse_events(result.stdout)
 
         assert result.returncode == 0, result.stderr
-        assert events[-1] == ("DONE", "2:0:0"), f"Events: {events}\nStderr: {result.stderr}"
-        with open(tmp_env["calls_log"]) as f:
-            calls = sorted(line.strip() for line in f if line.strip())
-        assert calls == ["fix-and-remediate-bug|201 main", "fix-and-remediate-bug|202 main"]
-        with open(os.path.join(tmp_env["tmp_path"], "parallel-fix-bugs.json")) as f:
-            assert json.load(f)["mode"] == "container"
+        state = json.loads((bugs_file.parent / "parallel-fix-bugs.json").read_text())
+        assert state["mode"] == "container"
+        assert state["provider"] == provider
+        return events, state

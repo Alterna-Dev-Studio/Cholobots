@@ -1,7 +1,7 @@
 ---
 name: implement-epic
 description: Orchestrate story implementation across an epic, in dependency order. n = 1 runs one story at a time in a git worktree; n > 1 runs up to N stories at once in isolated devcontainers (--worktrees keeps n > 1 on worktree slots; --dry-run launches and smoke-tests containers without implementing)
-argument-hint: "<epic-ref> [<n>] [--worktrees] [--dry-run]"
+argument-hint: "<epic-ref> [<n>] [--worktrees] [--provider claude|codex] [--dry-run]"
 allowed-tools:
   - Agent
   - Bash(scripts/taiga-story.sh *)
@@ -78,13 +78,20 @@ slower.
 
 ## Step 0: Parse arguments and validate
 
-Split `$ARGUMENTS` into `<epic-ref>`, `<n>` (concurrency limit) and the flags `--worktrees` and
+Split `$ARGUMENTS` into `<epic-ref>`, `<n>` (concurrency limit) and the flags `--worktrees`, `--provider claude|codex` and
 `--dry-run`. Default `<n>` to 1 if not provided. If `<n>` is provided but is not a positive integer,
 stop and report the error.
 
 The run's **mode** is `worktree` when `<n>` = 1 or `--worktrees` is present, otherwise `container`.
 `--dry-run` is only valid in container mode (`<n>` > 1, no `--worktrees`); with `<n>` = 1 or with
 `--worktrees`, stop and say so.
+
+Reject a missing or invalid `--provider` value. In worktree mode ignore the provider and
+keep the existing agent slots. For new container runs set `<provider>` to the explicit value
+or, if omitted, the invoking client (Claude Code → `claude`, Codex → `codex`).
+For example, `/implement-epic 42 2` follows the client, while
+`/implement-epic 42 2 --provider codex --dry-run` records Codex and only smoke-tests the stacks.
+Require a supervised single-story pilot (#591) before wider unattended Codex use.
 
 In container mode `<n>` must be in the range **1-5** (`orchestrate_epic.py` rejects anything
 larger): validate it here and stop with "concurrency must be 1-5". Worktree mode has no such cap.
@@ -117,6 +124,9 @@ State lives in `/tmp/implement-epic-<epic-ref>.json` (container mode honours
 **A run resumes in the mode that wrote its file**: if the file's `mode` differs from this run's
 mode, stop and explain; the operator re-invokes with matching arguments or deletes the file. A
 missing `mode` means `"container"`.
+
+On a container resume use the stored `provider` for `<provider>`, even over an explicit
+override. A missing field means `claude`. Report any ignored override.
 
 In container mode the reconcile is `orchestrate_epic.py`'s (it re-queues `error`, `skipped` and
 PR-less `escalated` stories and leaves `complete` and PR-bearing `escalated` alone); do not edit
@@ -516,11 +526,12 @@ base. Branch names are never derived from a ref.
    `BASE_BRANCH=<baseBranch>` first when the run's root base is not `main` (the state file's
    recorded `baseBranch` wins on a resume):
    ```bash
-   nohup python3 scripts/devcontainer/orchestrate_epic.py <epic-ref> <n> /tmp/epic-<epic-ref>/stories-input.json [--dry-run] \
+   nohup python3 scripts/devcontainer/orchestrate_epic.py <epic-ref> <n> /tmp/epic-<epic-ref>/stories-input.json --provider <provider> [--dry-run] \
      > /tmp/epic-<epic-ref>/orchestrator.log 2>&1 &
    echo "PID: $!"
    ```
-   Note the PID. An exit of 1 right away (bad arguments, or `ERROR: Circular dependency`) is in
+   Note the PID. Once initialized, verify the top-level `provider` in the state file
+   (legacy default `claude`) and report it with the PID. An exit of 1 right away (bad arguments, or `ERROR: Circular dependency`) is in
    the log; an exit of 2 after a signal still emits a `DONE` line. An exit of 3 means the
    containers would have no GitHub push access: neither `CHOLOBOTS_CONTAINER_GH_TOKEN` nor
    `GH_TOKEN` is set, or GitHub rejected the token or says it cannot push. The log has a
