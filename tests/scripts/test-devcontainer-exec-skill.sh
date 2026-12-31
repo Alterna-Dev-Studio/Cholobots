@@ -60,6 +60,7 @@ assert_absent() {
 "$SCRIPT" "$CLONE" sample 'bug 42' --log "$FIXTURE/claude.log"
 assert_contains "$FAKE_DOCKER_ARGS" 'claude --dangerously-skip-permissions -p - --output-format stream-json --verbose'
 assert_contains "$FAKE_DOCKER_ARGS" '.venv/bin'
+assert_absent "$FAKE_DOCKER_ARGS" 'trust_level'
 assert_contains "$FAKE_DOCKER_STDIN" 'Body: bug 42'
 assert_absent "$FAKE_DOCKER_STDIN" 'name: sample'
 assert_contains "$FAKE_DOCKER_ARGS" "/workspaces/$(basename "$CLONE")"
@@ -70,10 +71,15 @@ FAKE_DOCKER_MOUNTS="[{\"Source\":\"$REAL_CLONE\",\"Destination\":\"/workspaces/.
     "$SCRIPT" "$CLONE" sample 'bug 42' --log "$FIXTURE/mount.log"
 assert_contains "$FAKE_DOCKER_ARGS" '/workspaces/.claude/worktrees/wt'
 assert_contains "$FIXTURE/claude.log" 'fake.event'
+FAKE_DOCKER_MOUNTS="[{\"Source\":\"$REAL_CLONE\",\"Destination\":\"/workspaces/.claude/worktrees/wt\"}]" \
+    "$SCRIPT" "$CLONE" sample 'bug 42' --provider codex --log "$FIXTURE/mount-codex.log"
+assert_contains "$FAKE_DOCKER_ARGS" 'projects={"/workspaces/.claude/worktrees/wt"={trust_level="trusted"}}'
 
 # Codex reads the same .claude/skills file and gets an explicit instruction prefix.
 "$SCRIPT" "$CLONE" sample 'bug 43 --mark-done-on-merge' --provider codex --log "$FIXTURE/codex.log"
-assert_contains "$FAKE_DOCKER_ARGS" 'codex exec --dangerously-bypass-approvals-and-sandbox --json -'
+assert_contains "$FAKE_DOCKER_ARGS" '--dangerously-bypass-approvals-and-sandbox --json -'
+assert_contains "$FAKE_DOCKER_ARGS" "codex exec -c 'projects={\"/workspaces/$(basename "$CLONE")\"={trust_level=\"trusted\"}}' "
+assert_absent "$FAKE_DOCKER_ARGS" 'projects."'
 assert_contains "$FAKE_DOCKER_STDIN" 'Follow these skill instructions with these arguments: bug 43 --mark-done-on-merge'
 assert_contains "$FAKE_DOCKER_STDIN" 'Body: bug 43 --mark-done-on-merge'
 assert_absent "$FAKE_DOCKER_STDIN" 'name: sample'
@@ -87,7 +93,8 @@ fi
 # Dry run launches nothing.
 rm "$FAKE_DOCKER_ARGS" "$FAKE_DOCKER_STDIN"
 "$SCRIPT" "$CLONE" sample 44 --provider codex --dry-run > "$FIXTURE/dry-run"
-assert_contains "$FIXTURE/dry-run" 'codex exec --dangerously-bypass-approvals-and-sandbox --json -'
+assert_contains "$FIXTURE/dry-run" '--dangerously-bypass-approvals-and-sandbox --json -'
+assert_contains "$FIXTURE/dry-run" "projects={\"/workspaces/$(basename "$CLONE")\"={trust_level=\"trusted\"}}"
 if [ -e "$FAKE_DOCKER_ARGS" ] || [ -e "$FAKE_DOCKER_STDIN" ]; then
     echo 'FAIL: dry run launched an agent' >&2
     exit 1

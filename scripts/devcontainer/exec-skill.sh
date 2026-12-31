@@ -68,11 +68,6 @@ fi
 CONTAINER_ID="${CONTAINER_IDS[0]}"
 
 SKILL_FILE="$ABS_PATH/.claude/skills/$SKILL_NAME/SKILL.md"
-if [ "$PROVIDER" = codex ]; then
-    AGENT_COMMAND="codex exec --dangerously-bypass-approvals-and-sandbox --json -"
-else
-    AGENT_COMMAND="claude --dangerously-skip-permissions -p - --output-format stream-json --verbose"
-fi
 if [ ! -f "$SKILL_FILE" ]; then
     echo "Error: skill file not found: $SKILL_FILE" >&2
     exit 1
@@ -112,6 +107,15 @@ REPO_NAME=$(basename "$ABS_PATH")
 WORKSPACE=$(docker inspect --format '{{json .Mounts}}' "$CONTAINER_ID" 2>/dev/null \
     | jq -r --arg p "$ABS_PATH" '[.[] | select(.Source == $p) | .Destination][0] // empty' 2>/dev/null) || WORKSPACE=""
 [ -n "$WORKSPACE" ] || WORKSPACE="/workspaces/$REPO_NAME"
+
+if [ "$PROVIDER" = codex ]; then
+    # The container workspace is not trusted in the bind-mounted ~/.codex/config.toml, so Codex would skip the
+    # repo's .codex/config.toml. Trust it for this run only: the inline-table form loads the project layer on
+    # Codex 0.180.0 (the dotted `projects."<path>".trust_level` form does not) and writes nothing to disk.
+    AGENT_COMMAND="codex exec -c 'projects={\"$WORKSPACE\"={trust_level=\"trusted\"}}' --dangerously-bypass-approvals-and-sandbox --json -"
+else
+    AGENT_COMMAND="claude --dangerously-skip-permissions -p - --output-format stream-json --verbose"
+fi
 
 if [ -z "$LOG_FILE" ]; then
     TIMESTAMP=$(date +%Y%m%d-%H%M%S)

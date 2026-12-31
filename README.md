@@ -160,7 +160,18 @@ claude mcp add -s local taiga-py -- <path-to-taiga-mcp-launcher> workflow projec
 
 The launcher reads `TAIGA_API_URL`, `TAIGA_USERNAME` and `TAIGA_PASSWORD` from the encrypted store; nothing is stored in the repo. Verify with a read-only `list_projects` call before filing anything.
 
-**Agent pipeline.** `.claude/` contains the skills, agents and shared includes that let Claude Code take a Taiga story or bug through analysis, implementation, PR, review and merge; `.claude/autonomous-pipeline.md` is the overview, Codex runs the same skills through `.agents/skills` and `.claude/codex-guide.md` (workflows that write Taiga status, tags or assignees are blocked in Codex until #540; see [the guide](.claude/codex-guide.md#taiga-access)), and `.claude/skills/shared/taiga-project.md` pins this project's Taiga configuration. The supporting scripts live in `scripts/` (see `scripts/README.md`) with tests in `tests/scripts/`:
+Codex needs no `codex mcp add`: in a trusted checkout with the project environment loaded (direnv, see [scripts/README.md](scripts/README.md#credentials)), it picks up `taiga-py` and `chrome-devtools` from the tracked `.codex/config.toml`, which starts them through `scripts/mcp/` and leaves `~/.codex/config.toml` alone. If a server does not start:
+
+| Symptom | Fix |
+|---|---|
+| The server fails with `missing TAIGA_...` | Run `direnv allow` in the checkout; in the container, set the host `TAIGA_*` variables before `launch.sh`. |
+| The message says `run tools/pytaiga-mcp/install.sh` | The pytaiga-mcp install is missing, or its `.installed` marker is stale (in the devcontainer a missing marker also counts; on the host a clone without a marker is accepted); run that script. |
+| Full-server names such as `get_user_story_by_ref` appear instead of `get_story` | The project layer is not loaded: the checkout is not trusted, or a container run lacks the `-c 'projects={"<workspace>"={trust_level="trusted"}}'` override that `exec-skill.sh` passes. |
+| A story ref returns the wrong project or "not found" | `TAIGA_API_URL` points at another instance. It must be `https://backlog.growthgarage.org`, and every call passes `project=39`. |
+
+Never paste credential values into issues or PRs; the launchers print only variable names, and `scripts/mcp/taiga-workflow.sh --check` and `scripts/mcp/chrome-devtools.sh --check` verify a setup without starting a server.
+
+**Agent pipeline.** `.claude/` contains the skills, agents and shared includes that let Claude Code take a Taiga story or bug through analysis, implementation, PR, review and merge; `.claude/autonomous-pipeline.md` is the overview, Codex runs the same skills through `.agents/skills` and `.claude/codex-guide.md` (see [the guide](.claude/codex-guide.md#taiga-access) for how Codex reaches Taiga), and `.claude/skills/shared/taiga-project.md` pins this project's Taiga configuration. The supporting scripts live in `scripts/` (see `scripts/README.md`) with tests in `tests/scripts/`:
 
 ```bash
 make setup   # or: uv sync --locked && .venv/bin/pre-commit install (pytest, ruff and the ruff-check commit hook)

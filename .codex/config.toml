@@ -1,0 +1,14 @@
+# Codex MCP servers for this checkout; they override same-named entries in ~/.codex/config.toml.
+# No credentials here: the launchers read TAIGA_* from the environment (direnv .envrc on the
+# host, containerEnv in the devcontainer). Codex resolves a relative command against its working
+# directory, so the entry finds the repo root itself and works from any subdirectory.
+[mcp_servers.taiga-py]
+command = "bash"
+args = ["-c", "exec \"$(git rev-parse --show-toplevel)/scripts/mcp/taiga-workflow.sh\""]
+env_vars = ["TAIGA_API_URL", "TAIGA_USERNAME", "TAIGA_PASSWORD", "PYTAIGA_MCP_HOME", "CHOLOBOTS_DEVCONTAINER"]
+
+# Container: the image's chrome-devtools-mcp and $CHROME_PATH; host: the pinned npx version.
+[mcp_servers.chrome-devtools]
+command = "bash"
+args = ["-c", "exec \"$(git rev-parse --show-toplevel)/scripts/mcp/chrome-devtools.sh\""]
+env_vars = ["CHOLOBOTS_DEVCONTAINER", "CHROME_PATH"]

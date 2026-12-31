@@ -20,13 +20,15 @@ Codex does not substitute `$ARGUMENTS`. Wherever a skill says `$ARGUMENTS`, use 
 | `SendMessage` | send to the spawned agent |
 | `Monitor`, `ScheduleWakeup` | a foreground polling loop with a timeout |
 | `AskUserQuestion` | ask in a plain message and end the turn (see Gates) |
-| `mcp__taiga-py__*` | the same tool names once #540 connects the server; until then see Taiga access below |
+| `mcp__taiga-py__*`, `mcp__chrome-devtools__*` | the same tool names, from the repo's `.codex/config.toml` (see Taiga access below) |
 
 The `model:` pins in role and skill frontmatter do not apply in Codex.
 
 ## Taiga access
 
-Connecting the Taiga MCP server to Codex is story #540, not part of this setup. Until then the REST scripts in `skills/shared/taiga-project.md` ("Access route 2") cover only reads (`taiga-story.sh`, `taiga-epic.sh get`, `taiga-wiki.sh get`, `taiga_select_issues.py`), comments (`taiga-comment.sh`), epic and wiki body edits, and the post-merge sync (`taiga-update-on-merge.sh`). They have no equivalent of `update_story`, `set_story_status`, `assign_item`, `get_task`, `create_*` or the other writes, so a Codex run cannot make the Taiga status, tag or assignee transitions the skills require. Treat every workflow that needs those transitions (`implement-story`, `fully-implement-story`, `overseer` and the rest) as blocked in Codex until #540 lands; read-only and comment-only steps can use the scripts.
+Codex gets the workflow-mode `taiga-py` server and `chrome-devtools` from the tracked `.codex/config.toml`, which starts each through a launcher in `scripts/mcp/` (`taiga-workflow.sh`, `chrome-devtools.sh`). The launchers read `TAIGA_API_URL`, `TAIGA_USERNAME` and `TAIGA_PASSWORD` from the environment only (the checkout's direnv `.envrc` on the host, `containerEnv` in the devcontainer), refuse to start when one is missing, and print variable names, never values. The tool names are the ones the skills already use (`get_story`, `update_story`, `set_task_status`, ...), so the workflows that make Taiga status, tag and assignee changes (`implement-story`, `fully-implement-story`, `overseer` and the rest) run in Codex like in Claude Code. The project entries override the same-named entries in `~/.codex/config.toml`, which is never edited. The project layer loads only in a trusted checkout, so a Codex run in a container passes a per-run override, `-c 'projects={"<workspace>"={trust_level="trusted"}}'`, which `scripts/devcontainer/exec-skill.sh` does; that inline-table form is the one Codex 0.180.0 honours, and the dotted form does not load the project layer. `codex mcp get` reads only the global config, so check the project servers with a `codex exec` session that lists the `taiga-py` tools. The README's troubleshooting table covers a server that fails to start or shows the wrong tool names.
+
+The REST scripts in `skills/shared/taiga-project.md` ("Access route 2") remain a fallback when the MCP server is unavailable, but they cover only reads, comments, epic and wiki body edits and the post-merge sync; none of them can make the status, tag or assignee transitions the skills require.
 
 ## Delegating to a role
 

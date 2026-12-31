@@ -129,6 +129,14 @@ if [ -f "$REPO_ROOT/.devcontainer/Dockerfile.prebuild" ]; then
         echo "  FAIL: pytaiga-mcp server_workflow.py missing"
         ((FAILURES++)) || true
     fi
+    # Codex MCP launcher (.codex/config.toml). --check never connects to Taiga, so a host without TAIGA_*
+    # in its environment gets placeholders and still verifies the server install; no credential is read or printed.
+    if "$SCRIPT_DIR/exec.sh" "$WORKTREE_PATH" 'TAIGA_API_URL="${TAIGA_API_URL:-https://placeholder.invalid}" TAIGA_USERNAME="${TAIGA_USERNAME:-placeholder}" TAIGA_PASSWORD="${TAIGA_PASSWORD:-placeholder}" scripts/mcp/taiga-workflow.sh --check' >/dev/null 2>&1; then
+        echo "  PASS: scripts/mcp/taiga-workflow.sh --check"
+    else
+        echo "  FAIL: scripts/mcp/taiga-workflow.sh --check"
+        ((FAILURES++)) || true
+    fi
 else
     echo "  SKIP: claude, codex, chrome-devtools-mcp, pytaiga-mcp (no .devcontainer/Dockerfile.prebuild yet, #74)"
 fi
@@ -150,6 +158,12 @@ if [ "$ARCH" = "amd64" ]; then
     "$SCRIPT_DIR/prepare-clone.sh" "$WORKTREE_PATH" >/dev/null
     MCP_EXEC_PATH=$(jq -r '.mcpServers["chrome-devtools"].args | .[index("--executablePath") + 1]' "$WORKTREE_PATH/.mcp.json")
     check_version ".mcp.json executablePath" "$EXPECTED_CHROME_PATH" "$MCP_EXEC_PATH"
+    if "$SCRIPT_DIR/exec.sh" "$WORKTREE_PATH" 'scripts/mcp/chrome-devtools.sh --check' >/dev/null 2>&1; then
+        echo "  PASS: scripts/mcp/chrome-devtools.sh --check"
+    else
+        echo "  FAIL: scripts/mcp/chrome-devtools.sh --check"
+        ((FAILURES++)) || true
+    fi
 else
     echo "  SKIP: browser (no Chrome on ${ARCH:-unknown arch}, #71)"
 fi
