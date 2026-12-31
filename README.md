@@ -185,7 +185,7 @@ The setup script is run once by a project admin with `--apply`. Like the other h
 
 ## Contributing
 
-Access, the branch and pull-request flow, database changes, the command checklist and commit attribution are in [CONTRIBUTING.md](CONTRIBUTING.md). Ownership and licensing terms are still pending. Architecture notes and known hazards are in [CLAUDE.md](CLAUDE.md).
+Access, the branch and pull-request flow, database changes, the command checklist and commit attribution are in [CONTRIBUTING.md](CONTRIBUTING.md). Architecture notes and known hazards are in [CLAUDE.md](CLAUDE.md).
 
 ## Layout
 

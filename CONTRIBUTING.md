@@ -1,7 +1,6 @@
 # Contributing to Cholobots
 
 Who can change the Cholobots repositories and how a change reaches `main`.
-Ownership and licensing terms are still pending.
 
 ## Access
 
