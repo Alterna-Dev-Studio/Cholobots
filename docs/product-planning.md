@@ -50,24 +50,54 @@ Do this with Jon on the computer where you'll use the assistant.
    | Claude Code | `/product-planning heaven-feedback-january` |
    | Codex | `$product-planning heaven-feedback-january` |
 
-2. If several pages match, pick yours. Answer up to three questions at a time.
-   For example, “Who needs to see missing receipts?” or “What would tell you
-   this is working?” You can say “I'm not sure.” The team will see open questions.
-3. Check possible matches with existing work. “Same” adds your feedback there.
-   “Same plus more” asks for extra work and links it to the original.
-   “Different” keeps your request separate. You can confirm more than one match.
-4. Review your name, page, new work, comments, priorities and the message for
-   the team. Check your answers too, since the assistant quotes them. Ask for
-   corrections or say no to stop. **One yes to the final plan** lets the assistant
-   file the listed work and comments under your name, update the wiki and send
-   the Discord summary. Confirming a match alone gives no permission to publish.
+2. If several pages match, pick yours. The assistant numbers your requests,
+   groups related ones and searches the backlog for the whole page, including
+   finished work. It asks shared questions once and only combines requests
+   with your permission.
+3. Answer zero to three questions first. There may be one more round of up to
+   three, with **five questions total for the whole page**. You can say “skip”
+   or “I'm not sure.” Skipped questions count. You'll see missing details,
+   including questions saved for later, by request number in the plan and
+   under **Open questions** in the report and any new work they affect.
+4. Review possible matches together. Each row shows your request number, the
+   Taiga reference (#), title, status and why it might match. **Same** proposes
+   adding your feedback there. **Same plus more** also proposes a linked story
+   for the extra work. **Different** rules out that match. Say **Unsure** or
+   leave a row out to keep it open for later. Give each match its own answer,
+   even if several refer to the same request.
+5. Review your name, page, quoted answers, new work, comments, priorities and
+   the team message. Ask for corrections or say “No, don't publish” to stop.
+   **One yes to the final plan** lets the assistant file the listed work and
+   comments under your name, update the wiki and send the Discord summary.
+   Match decisions and final approval are separate from the five questions.
+   Confirming a match alone gives no permission to publish.
+
+### Example with 12 requests
+
+Suppose your page has 12 requests about receipts, job costs and time cards.
+After three questions, the assistant can ask at most two more, even if you
+skipped one. Here's one reply to the match list using fictional references.
+
+> - 2/#801 Same — my phone shows the same receipt twice.
+> - 4/#802 Same plus more — I also need a reminder before leaving the job.
+> - 7/#803 Different — I need labor costs on the time card.
+> - 11/#804 Unsure — leave this open.
+
+Check that the plan shows feedback on #801 and #802, a linked reminder story
+and no changes to #804. If #801 is a Normal issue with one ask from another PM,
+look for a second ask and a comment explaining the proposed raise to High.
 
 ## Find the report
 
 1. Follow the report link in the conversation, on the wiki home page or under
    **Processed by product-planning** on your page. The report links to each
    request and shows how often people asked for it, your priorities and any
-   questions still open.
+   questions still open. Each confirmed item gets your feedback with a link
+   to the source page. Your account and page count once per item, even if
+   you repeat a request or rerun the page. The original PM request counts too.
+   At two or more asks, Low or Normal issues move to High after approval.
+   At four or more, the report recommends Urgent without setting it. The
+   report ranks stories and epics without changing their priority in Taiga.
 2. Check whether the summary reached the team's Discord channel. If posting
    isn't set up, the assistant gives you the text to paste. If delivery is
    uncertain, check the channel before pasting so the team gets it only once.

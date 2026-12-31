@@ -108,24 +108,14 @@ If the page itself is blank, stop without writing.
 Otherwise keep this exact snapshot as the boundary for step 9. Identify this part as
 “from the beginning” or “after [previous report]”. Number requests in source order.
 
-## 3. Split the page into requests
+## 3. Number, group and search all requests
 
 For each request keep the number, exact quote, one-line summary, likely bot or
 dashboard, and kind (new feature, change, bug, priority statement or wish). Apply
 priority statements to the requests they concern. Preserve stated deadlines and
-out-of-scope decisions. Use W and S to separate independent outcomes from parts
-of one larger plan.
-
-## 4. Clarify in the PM's words
-
-Follow the [question bank](question-bank.md). Ask at most three questions per turn,
-grouped by item, in plain language with likely choices and room for another answer.
-Ask key questions first. Skip facts the page supplies and technical or design decisions.
-Stop once you know the kind, who, intended outcome or problem, and what “done” means.
-Record each question and answer word for word. Keep skipped or uncertain answers as
-open questions labelled with the missing detail. Ask page-wide questions once.
-
-## 5. Find and confirm matches
+out-of-scope decisions. Group related numbers for discussion only. Keep
+each request separate unless the PM explicitly agrees to combine them. Complete
+the read-only search for the whole page before asking for details.
 
 Use the [bug filing search technique](../shared/bug-filing.md). Run
 `search(project=39, query=<terms>)` several ways per request, one or two distinctive
@@ -139,18 +129,61 @@ Look for earlier partial runs too. Search for the source slug and check reports 
 this page. Compare the source link, part, request number, quote, outcome and author.
 Reuse verified creations and their refs, including epics and child stories. Finish only
 missing steps. A creation recovered this way is still the original request and earns
-no extra feedback comment. If uncertain, ask before filing or repeating anything.
+no extra feedback comment. If uncertain, stop and reconcile with the PM
+before filing or repeating anything. In unattended mode leave uncertain work for review.
 
-For each other candidate use D1–D4. Show a short explanation and ref. Confirm each
-match separately, including multiple matches for one request. “Same” means feedback
-on the existing item. “Same plus more” means a linked story for the extra work.
-“Different” means a separate item explaining the difference. For finished work,
-clarify bug versus extension. Combine overlapping requests only with permission.
-List unresolved matches in the report and leave them untouched.
+## 4. Clarify in the PM's words
+
+Use the [question bank](question-bank.md) as a menu (N/C/B/P/W/L/S). Skip known
+facts and technical or design choices. Use W and S to distinguish independent
+outcomes from parts of one plan. Prioritize gaps that affect several requests,
+could lead to filing the wrong kind of work or could hide harm. Consider scope,
+priority, deadlines and what success looks like. Ask shared questions once, naming all
+affected request numbers. Use plain language and offer likely choices plus room
+for another answer.
+
+In both clients ask **0–3 questions** first. After the reply, ask at most one
+more round of up to three, with **five total for the whole page**. Stop early
+when the requests are clear. Skip both rounds for unattended filing. Keep the
+round and total in the conversation across pauses. Never reset by request or
+group. Count each independent question when asked, even in a bundle or if
+skipped. Reserve match decisions (step 5) and final approval (L5) for separate
+review outside the limit. Any request for additional facts still counts and
+must fit these two rounds.
+
+Keep questions and answers verbatim against the affected numbers. Recheck
+affected searches if answers change scope. Carry skipped, uncertain and deferred
+details forward as open questions without guessing.
+
+## 5. Review all possible matches in one reply
+
+If candidates remain after recovery, show one compact list for the whole page.
+Give each candidate its own row with request number/ref, plain title, status
+and why it might match. Include every plausible ref for a request, even finished
+work. For overlaps on the page use both request numbers. Apply D1–D4 in the
+same list. Invite one reply such as “2/#101 same, 2/#102 same, 7/#103 different”.
+
+Record each decision against its pair and keep it across pauses.
+
+- **Same** confirms feedback on that ref.
+- **Same plus more** confirms feedback and proposes a linked story for just the
+  extra work. Link the same extra work once to all applicable confirmed refs.
+- **Different** rules out that ref. If all candidates are different, propose a
+  separate item explaining how it differs. Review all rows for the request
+  first to avoid duplicating work confirmed elsewhere.
+- **Unsure**, skipped, unclear or omitted decisions stay open. A blanket “yes”
+  confirms no individual matches. Show unresolved pairs in L5 and the report
+  for later review. Leave those matches untouched and defer any filing that
+  depends on the decision.
+
+Require explicit permission to combine requests. Keep unresolved conflicts
+and ambiguous finished work open. Never restart clarification during review.
+Any question seeking new facts must fit step 4, otherwise record the gap.
+In unattended mode skip the review and defer all possible matches.
 
 ## 6. Count asks and plan priority
 
-For each confirmed match run this with its actual type (`story`, `issue` or `epic`).
+For each distinct confirmed ref run this with its actual type (`story`, `issue` or `epic`).
 
 ```bash
 python3 scripts/taiga_item_comments.py <ref> --type <type> --grep "PM feedback from wiki:" --json
@@ -171,9 +204,17 @@ or more, propose Urgent in the report. Rank stories and epics only in the report
 ## 7. Get one approval for the whole plan
 
 Prepare L5 with the verified PM identity and source, each new title, kind, tags, epic,
-priority and bug severity, any links and follow-up questions, the actual duplicate
-comments with cross-links and counts, proposed priority changes and reasons, report
-outline, wiki links and Discord summary. Include recovered writes and skipped items.
+priority and bug severity, any links and follow-up questions, report outline,
+wiki links and Discord summary. For each confirmed ref show the actual
+[feedback comment](templates.md#feedback-on-a-match) with cross-links and count,
+any tag addition and the separate comment explaining each proposed priority
+raise. Identify comments already posted, recovered writes and skipped items.
+
+Show the gaps for each request in L5 and in the report. Use `## Open questions`
+in the report and new work descriptions, labelling each gap by request number
+and missing detail. Apply step 8’s missing-answer rules even when the question
+was deferred to stay within the limit.
+
 Show this in plain words. Wait for an explicit yes to the final plan before **any**
 Taiga or Discord change. If corrected, revise the plan before approval. Silence,
 a skipped question or a “same” answer never approves the plan.
@@ -182,8 +223,9 @@ a skipped question or a “same” answer never approves the plan.
 Still require step 1. Put the whole plan in the report in place of L5. File clear new
 requests with the available facts and `## Open questions`. Include unanswered bank
 questions word for word. If the page seems complete, list L5 for later review.
-Apply step 8’s missing-answer rules to all unattended filings. Without a specific yes, never
-merge, comment on, tag or reprioritize a possible match. List it for review instead.
+Apply step 8’s missing-answer rules to all unattended filings. Never merge,
+comment on, tag or reprioritize a possible match in unattended mode. List it
+for review instead.
 
 ## 8. Write and verify each change
 

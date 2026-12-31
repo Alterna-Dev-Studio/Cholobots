@@ -1,21 +1,23 @@
 # Product planning questions
 
-Questions `/product-planning` asks the PM about each item it pulls from the wiki page. Pick from this bank. Never invent technical questions. IDs (N1, B2, ...) are for reference in notes and Taiga descriptions. **[key]** marks the highest-value questions in each section. Ask them first.
+After searching the whole page, choose only the questions that matter across requests.
+Use N/C/B/P/W/L/S as a menu. IDs such as N1 and B2 are for notes and Taiga descriptions.
+**[key]** marks a useful starting point when the answer is missing.
 
 ## Rules
 
-1. **At most 3 questions per turn.** Group them by item ("About 'faster receipts' ..."). Ask the most important open item first.
+1. **Five clarifications total per page in either client.** Ask 0–3 first, then optionally up to three more within the five. No third round. Keep the count across pauses. Name the request numbers and ask shared questions once. Split independent questions even within one bank entry (B1 asks for actual and expected results). Each costs one, including skips.
 2. **Prefer multiple choice.** Offer 2-4 likely answers plus "something else". Use the PM's own words and the crew's names (Heaven, Daniel, Jesse, Samuel), never field or table names.
 3. **Never ask what the page already says.** Quote the line you read instead ("You wrote 'by spring'. What date did you have in mind?"), and only when you need to confirm it.
 4. **No technical or design questions.** No databases, commands, prompts, message wording, cancel or timeout behaviour, or architecture. Command syntax, conversation transcripts and persona voice belong to `/design-story`. Tables, migrations and how it's built belong to `/analyze-story`. If the PM brings these up, record what they said and move on.
 5. **Record answers word for word.** Put them under `## In the PM's words` in the Taiga description, with the question each one answers. A summary goes above them, never in their place.
 6. **Minimum bar. Stop asking when an item has all four** — kind (feature, change, bug, priority, wish), who it's for, the outcome or problem, and what "done" looks like. Ask anything else only if the page raises it or getting it wrong would file the item in the wrong place.
-7. **One item, one decision.** Settle duplicates (section D) and size (section S) before you create anything.
-8. **Unattended or no answer.** If the run is unattended, or the PM skips a question or says "not sure", leave the gaps visible.
+7. **Keep reviews separate.** Match decisions (D) and final approval (L5) fall outside the limit. Questions about size (S) or any other missing facts belong in the two clarification rounds.
+8. **Unattended, skipped, uncertain or deferred.** Show gaps by request number in L5 and the report. Skip the interview in unattended mode.
    - Follow SKILL.md’s approval and duplicate rules. File clear new work with what the page says.
-   - Under `## Open questions`, list the questions that were not answered, word for word, each marked with the bar item it blocks (who / outcome / done / kind).
+   - Under `## Open questions`, list the questions that were not answered, word for word, each marked with the request number and missing detail (such as who / outcome / done / kind). Distinguish deferred questions from those asked.
    - Set new bugs to `Needs Info`. Keep new stories and epics at `New` and add a comment that @-mentions Heaven (`Heavan Handly`) with the list.
-   - Never mark a duplicate or merge one without a "yes".
+   - Require a specific decision for each match and explicit permission to combine requests. A blanket “yes” cannot settle matches.
    - Report all such items at the end of the run.
 
 ## N. New feature idea
@@ -66,24 +68,27 @@ Questions `/product-planning` asks the PM about each item it pulls from the wiki
 
 ## L. The whole page or plan
 
-Ask these once per run. Ask them before item questions only if the answer changes how the items are split.
+Ask each relevant L1–L4 at most once within the page limit. Give shared questions
+priority when they affect several requests. Save L5 for the final plan review.
 
 - **L1 [key]** Is there one main goal behind this page? (more leads, faster job closeout, less paperwork, getting paid faster, something else) Ask if the page has many items and no theme. Skip if the page has a heading or opening that states a goal.
 - **L2** Does anyone else need to agree before we build these? (Jon, the crew, a partner, a customer) Ask if an item changes how the crew works, involves money or payments, or touches subcontractors or customers. Skip if the PM says they decide alone.
 - **L3** Is there a time this month when changes would get in the way? (a big job, a move, a holiday) Ask if items change daily habits, such as time tracking or check-ins. Skip if there are none of those.
 - **L4** Is anything on this page replacing something you asked for before? Ask if the agent found earlier wiki pages or stories on the same topic. Skip if it found none.
-- **L5 [key]** Here’s what I’d file [kind, one-line summary, where it lives, priority for each item]. Anything wrong or missing? May I go ahead with this plan? Ask once at the end, before writing anything. Skip if the run is unattended (put the list in the run report instead).
+- **L5 [key]** Here’s the plan for your page, including what I’d file, what I’d change and what I’d leave open. May I go ahead with this whole plan? Show the full step 7 preview, including the exact comments, links, counts, tag additions, priority reasons and gaps by request. Wait for explicit approval before writing anything. Skip in unattended mode and put the plan in the report.
 
 ## D. Possible duplicates
 
-The agent searches the backlog before asking. Show the matching item in plain words and never show raw descriptions.
+Show one list after searching and clarifying the whole page. Use a row per
+request/ref with plain title, status and reason, never a raw description.
+Invite one reply covering as many rows as the PM wants. Leave omissions and
+uncertain answers for later review. Include applicable choices below in that
+same review. Ask for any additional facts only within rule 1.
 
-- **D1 [key]** This looks like #123 "[subject]", which is already [planned / being built / done]. Is it (a) the same thing (b) the same, but you want more (c) different? Ask if a search finds an open item with the same outcome. Skip if nothing similar comes up.
-- **D2** #123 was finished on [date]. Is this a complaint that it isn't working (a bug), or a request for more (a change)? Ask if the match is closed or done. Skip if there's no closed match.
-- **D3** Two things on your page look like the same request: "[A]" and "[B]". Should I combine them? Ask if two items on the page overlap. Skip if they don't.
-- **D4** #123 says [the key detail]. You wrote [a different detail]. Which one is right now? Ask if D1 is (a) or (b) and the details conflict. Skip if they agree.
-
-“Same” adds a comment on the existing item with the PM's words (quoted word for word) and its priority, if the priority is new. "Same, plus more" creates a new story that references the existing item. "Different" creates a new item, and its description says why it differs from #123.
+- **D1 [key]** For each request/ref, choose Same (add feedback), Same plus more (add feedback and link a story for the extra work), Different (explain what sets the work apart) or Unsure.
+- **D2** For finished work, show when it was finished and offer “it isn’t working” (bug) or “I want more” (extension). A bug report alone doesn’t confirm a duplicate.
+- **D3** For overlapping requests, show both numbers and quotes. Offer Combine or Keep separate. Combine only on explicit agreement for that pair.
+- **D4** For conflicting details, show both versions side by side. If choosing Same or Same plus more, select which version applies now. Leave that match unresolved without a clear choice.
 
 ## S. Size and kind (epic, story or bug)
 
