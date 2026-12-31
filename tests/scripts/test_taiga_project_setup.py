@@ -138,6 +138,7 @@ class TestApply:
         assert [d["name"] for p, d in posts if p == "/api/v1/priorities"] == ["Urgent"]
         created_tags = [d["tag"] for p, d in posts if p.endswith("/create_tag")]
         assert "ci" not in created_tags and "pipeline" not in created_tags
+        assert {"pm-requested", "src:pm"} <= set(created_tags)
         assert len(created_tags) == len(setup.TAGS) - 2
         assert [d["slug"] for p, d in posts if p == "/api/v1/wiki"] == ["cross-project-execution-order"]
 
@@ -203,6 +204,7 @@ class TestCheck:
         assert "issue status order" in out
         assert "story status order" not in out
         assert "tag 'triaged'" in out and "tag 'ci'" not in out
+        assert "tag 'pm-requested'" in out and "tag 'src:pm'" in out
         assert "wiki page 'cross-project-execution-order'" in out
         assert f"Run: {setup.APPLY_COMMAND}" in out
         assert "dv export project/taiga-growthgarage-jonroberts" in setup.APPLY_COMMAND

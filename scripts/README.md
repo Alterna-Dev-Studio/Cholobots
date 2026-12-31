@@ -9,7 +9,9 @@ Python 3.14 and bash (`curl`, `jq`, `git`, `gh`; `codex` for reviews), except
 
 | Variable | Used by | Notes |
 |---|---|---|
-| `TAIGA_API_URL`, `TAIGA_USERNAME`, `TAIGA_PASSWORD` | every Taiga script | Read from the shell only. See [Credentials](#credentials) |
+| `TAIGA_API_URL`, `TAIGA_USERNAME`, `TAIGA_PASSWORD` | Taiga agent scripts | Read from the shell only. The PM setup script checks only the URL and prompts for the PM login. See [Credentials](#credentials) |
+| `CHOLOBOTS_TAIGA_PM_CREDENTIALS` | PM setup and product planning | Optional private file path outside the repo, default `~/.config/cholobots/taiga-pm.json` |
+| `DEV_DISCORD_WEBHOOK_URL` | `notify_dev_discord.py` | Secret dev channel webhook. Export through direnv or a vault scope, never in `.env` |
 | `GH_REPO` | monitor, codex review, merge train | Default `MrsBohemian/Cholobots`. Every `gh` call runs as `env -u GH_TOKEN gh ... --repo "$GH_REPO"`, because the exported `GH_TOKEN` cannot see that repo |
 | `MERGE_TRAIN_REMOTE`, `CODEX_REVIEW_REMOTE` | merge train, codex review | git remote holding PR branches, default `upstream` |
 | `ORCHESTRATE_REMOTE` | `devcontainer/orchestrate_*.py` | git remote holding base and integration branches, default `upstream` (`GH_REPO` names the repo) |
@@ -30,7 +32,7 @@ Python 3.14 and bash (`curl`, `jq`, `git`, `gh`; `codex` for reviews), except
 
 ### Credentials
 
-The scripts read the Taiga credentials from the shell and never from a file in this repo. The
+The scripts read the agent account's Taiga credentials from the shell and never from a file in this repo. The
 checkout's git-ignored `.envrc` loads them with direnv from the `project/taiga-growthgarage-slave1-codex` scope of
 Jon's SOPS vault, `~/work/utils/jon-dev-env`. That scope holds the agent account, `slave1-codex`,
 which the scripts and the Taiga MCP server use day to day:
@@ -71,8 +73,18 @@ for a scope that does not exist.
 
 ## Taiga
 
+For [product planning](../docs/product-planning.md), run the Python helpers as
+`python3 scripts/<name>.py` from the repo root. If a login profile overrides the
+project's Taiga host, run `direnv exec . python3 scripts/taiga_project_setup.py --check`
+with this checkout's [credentials](#credentials) and use the same prefix for the helpers.
+The first three helpers below exit 2 on malformed arguments.
+
 | Script | Purpose |
 |---|---|
+| `taiga_pm_credentials.py [--path FILE] [--force] [--api-url HTTPS_ORIGIN]` | Run in a real terminal. Prompts for the PM login, verifies it against Growth Garage by default and writes owner-only JSON (0600). A different origin requires explicit `--api-url`. Exit 0 saved, 1 on failure including an existing file without `--force` or the agent account |
+| `taiga_item_comments.py REF --type story\|issue\|epic [--project-id 39] [--grep TEXT] [--author USERNAME] [--json]` | Read nonempty, undeleted comments oldest first. Filters by case-sensitive substring and exact username. JSON contains `ref`, `type`, `count` and `comments`. Exit 0 even for zero matches, 1 on error including an unknown ref |
+| `notify_dev_discord.py --message-file FILE` | Send UTF-8 text to the dev webhook in posts of at most 2,000 characters, with mentions disabled. Exit 0 sent, 2 for an unset or blank webhook (paste manually), 1 on file or delivery error. Check the channel before retrying a partial delivery |
+| `cleanup_product_planning.py DIR` | Remove the four known files and the empty directory for one private `mktemp -d /tmp/product-planning.XXXXXXXXXX` run. Exit 1 on invalid input or incomplete cleanup |
 | `taiga_project_setup.py [--check\|--apply]` | Adds the pipeline's statuses, `Urgent` priority, tags and the `cross-project-execution-order` wiki page; renumbers status order. Dry run by default; `--check` exits 2 when anything is missing. `--apply` needs the admin account, see [Credentials](#credentials) |
 | `taiga-story.sh <ref> [39] [--issue\|--epic] [--with-tasks]` | Fetch a story/issue/epic as JSON; exit 44 when the ref does not exist |
 | `taiga-epic.sh get <ref>` / `patch <ref> --description-file F [--version N]` | Read or replace an epic description (dependency diagram, hand-off); exit 3 on a version conflict, 44 when missing |

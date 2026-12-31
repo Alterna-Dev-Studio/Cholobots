@@ -146,6 +146,8 @@ The bots' command logic has no unit tests yet; `tests/integration` drives comman
 
 Issues, stories and epics live in the Taiga project `cholo-bots` (id 39) at <https://backlog.growthgarage.org/project/cholo-bots>. Start with epic #2 (the codebase assessment, with per-bot deep dives in the project wiki), epic #46 (developer experience: local Supabase stack, migrations, CI) and epic #3 (multi-business isolation). The roadmap is [Cholobots_48_Hour_Development_Plan.md](Cholobots_48_Hour_Development_Plan.md).
 
+To turn a wiki page into backlog items and a team report in Claude Code or Codex, follow the [product planning guide](docs/product-planning.md).
+
 ## Development environment
 
 **Secrets stay out of the repo.** `.env`, `.envrc` and `.envrc.local` are git-ignored; never commit any of them. The bot's variables live in `.env`, which wins over anything your shell or direnv exports. A [direnv](https://direnv.net/) `.envrc` is for shell-only variables, such as the `TAIGA_*` credentials the pipeline scripts read: it can `dotenv_if_exists .env.local` or export from an encrypted store (Growth Garage collaborators use a SOPS/age vault, see [scripts/README.md](scripts/README.md#credentials) for the exact lines), so nothing secret is written to disk in plaintext inside the checkout. Run `direnv allow` after creating or changing it.

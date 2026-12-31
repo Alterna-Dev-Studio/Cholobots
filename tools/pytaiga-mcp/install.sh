@@ -4,7 +4,7 @@
 set -euo pipefail
 
 PYTAIGA_MCP_REPO=https://github.com/Alterna-Dev-Studio/pytaiga-mcp.git
-PYTAIGA_MCP_COMMIT=7c91b72044316f73941b24903ddb9feee193e359
+PYTAIGA_MCP_COMMIT=a8d40a600cccde707fa420475b5139595f3b49a3
 
 HOME_DIR="${PYTAIGA_MCP_HOME:-$HOME/work/utils/pytaiga-mcp}"
 MARKER="$PYTAIGA_MCP_COMMIT uv-sync-frozen"

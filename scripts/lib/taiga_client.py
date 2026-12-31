@@ -73,7 +73,8 @@ def _quote_config_value(value: str) -> str:
 def _request_json(curl_args: List[str], stdin_text: str) -> Any:
     """Run curl with the given args (sensitive data on stdin) and return the parsed JSON body."""
     url = curl_args[-1]
-    cmd = ["curl", "-sS", "-w", "\n%{http_code}", *curl_args]
+    # Ignore .curlrc so local redirect or tracing options cannot leak credentials.
+    cmd = ["curl", "-q", "--max-time", "30", "-sS", "-w", "\n%{http_code}", *curl_args]
     result = subprocess.run(cmd, input=stdin_text, check=False, capture_output=True, text=True)
 
     if result.returncode != 0:
@@ -137,9 +138,9 @@ class TaigaClient:
             ],
             stdin_text=json.dumps(payload),
         )
-        token = response.get("auth_token")
+        token = response.get("auth_token") if isinstance(response, dict) else None
 
-        if not token:
+        if not isinstance(token, str) or not token:
             raise TaigaError("Taiga auth response did not include auth_token")
 
         return token

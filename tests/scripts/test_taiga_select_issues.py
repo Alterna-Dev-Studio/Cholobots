@@ -175,6 +175,18 @@ class TestIncludeFilters:
         result = run_select("fix", issues, "--surface", "product", "--source", "src:user")
         assert refs(result.selected) == [1]
 
+    def test_pm_source_distinguishes_new_bugs_from_existing_pm_requests(self):
+        issues = [
+            make_issue(1, tags=("product", "pm-requested", "src:pm")),
+            make_issue(2, tags=("product", "pm-requested", "src:user")),
+        ]
+        included = run_select("triage", issues, "--source", "src:pm")
+        assert refs(included.selected) == [1]
+        assert included.selected[0]["source"] == "src:pm"
+        excluded = run_select("triage", issues, "--exclude-source", "src:pm")
+        assert refs(excluded.selected) == [2]
+        assert excluded.selected[0]["source"] == "src:user"
+
     def test_tag_include(self):
         issues = [make_issue(1, tags=("triaged", "x")), make_issue(2)]
         assert refs(run_select("fix", issues, "--tag", "x").selected) == [1]

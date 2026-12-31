@@ -4,7 +4,7 @@
 
 ## Invoking
 
-Type `$<skill> <args>` or pick one with `/skills`. The four human-only skills (`triage-bugs`, `reset-epic-stories`, `parallel-fix-bugs`, `fully-fix-bugs`) are explicit-only in both clients: they never run implicitly, and no skill invokes one from inside another.
+Type `$<skill> <args>` or pick one with `/skills`. Only a person can start the [human-only skills](../CLAUDE.md#agent-pipeline) in either client. They never run implicitly, and no skill invokes one from inside another.
 
 ## Arguments
 

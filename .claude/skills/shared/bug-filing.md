@@ -24,8 +24,9 @@ have new evidence, add it with `add_comment(project=39, ref=<ref>, text="<eviden
    and say so in the description. Add any existing topic tag that fits (`listeners`, `data-loss`,
    `timezone`, ...).
 2. **Source** (exactly one): `src:user`, `src:monitor`, `src:manual-test`, `src:pr-review`,
-   `src:agent`, `src:jon`. Skills filing on their own behalf use `src:agent`; the manual-testing
-   agent uses `src:manual-test`; PR comment resolution uses `src:pr-review`.
+   `src:agent`, `src:jon`, `src:pm`. Product planning uses `src:pm` for new bugs and preserves the
+   original source on existing bugs. Skills filing on their own behalf use `src:agent`. The
+   manual-testing agent uses `src:manual-test` and PR comment resolution uses `src:pr-review`.
 3. **Severity**: pick from the severity table for that surface. This is provisional; the triage
    sweep confirms it.
 4. **Priority**: read it off the severity × surface matrix, then apply the modifiers. If you

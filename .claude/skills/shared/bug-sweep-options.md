@@ -13,7 +13,7 @@ python3 scripts/taiga_select_issues.py --purpose <triage|analyze|fix> [flags...]
 | Flag | Meaning |
 |---|---|
 | `--surface` / `--exclude-surface` | Keep / drop bugs by surface tag (`product`, `devx`, `pipeline`, `ci`) |
-| `--source` / `--exclude-source` | Keep / drop bugs by source tag (`src:user`, `src:monitor`, `src:manual-test`, `src:pr-review`, `src:agent`, `src:jon`) |
+| `--source` / `--exclude-source` | Keep / drop bugs by source tag (`src:user`, `src:monitor`, `src:manual-test`, `src:pr-review`, `src:agent`, `src:jon`, `src:pm`) |
 | `--min-priority` / `--max-priority` | Priority floor / ceiling (Low, Normal, High, Urgent), compared by Taiga `order` |
 | `--min-severity` / `--max-severity` | Severity floor / ceiling (Wishlist, Minor, Normal, Important, Critical), compared by Taiga `order` |
 | `--refs` / `--exclude-refs` | Narrow to / remove specific bug refs |

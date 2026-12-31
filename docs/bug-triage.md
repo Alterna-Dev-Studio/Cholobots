@@ -32,7 +32,8 @@ docs for those), `pipeline` (skills, agents, scripts, Taiga and GitHub automatio
 Actions: the `checks` and `integration` workflows, and failures that only show there).
 
 **Source** (exactly one): `src:user` (Heaven, Daniel or the crew), `src:monitor` (an automated
-production signal), `src:manual-test`, `src:pr-review`, `src:agent`, `src:jon`. An existing source
+production signal), `src:manual-test`, `src:pr-review`, `src:agent`, `src:jon`, `src:pm` (filed by
+`product-planning` from a PM's wiki page). An existing source
 tag stands. **Default when none is set:** bugs filed from the 2026-11-06 assessment (bug refs 1 to
 57) are `src:jon` (Jon directed the assessment); any other bug with no source tag is `src:user`,
 because every agent filing path sets its source tag at creation (`bug-filing.md`), so an untagged

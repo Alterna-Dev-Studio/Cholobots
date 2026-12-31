@@ -30,7 +30,7 @@ Names this project uses (the workflow server resolves them, so no id lookups):
 - Severities: `Wishlist`, `Minor`, `Normal`, `Important`, `Critical`
 - Priorities: `Low`, `Normal`, `High`, `Urgent`
 - Statuses used here: `New`, `Needs Info`, `Rejected`, `Closed`
-- Tags: exactly one surface (`product`, `devx`, `pipeline`, `ci`), exactly one source (`src:user`, `src:monitor`, `src:manual-test`, `src:pr-review`, `src:agent`, `src:jon`), then `triaged`. A bot command or dashboard behaviour is surface `product`. For `product`, add every per-bot tag that applies (one or more of `metichebot`, `chismebot`, `guardabot`, `crudobot`, `obijuan`, `vueltabot`, `mobile`), keeping any already present; when no bot can be determined, add none and say so in the triage comment. Keep other topic tags.
+- Tags: exactly one surface (`product`, `devx`, `pipeline`, `ci`), exactly one source (`src:user`, `src:monitor`, `src:manual-test`, `src:pr-review`, `src:agent`, `src:jon`, `src:pm`), then `triaged`. A bot command or dashboard behaviour is surface `product`. For `product`, add every per-bot tag that applies (one or more of `metichebot`, `chismebot`, `guardabot`, `crudobot`, `obijuan`, `vueltabot`, `mobile`), keeping any already present; when no bot can be determined, add none and say so in the triage comment. Keep other topic tags.
 - Source: use the default in `docs/bug-triage.md` ("Fields and tags", **Source**) exactly as written: bugs filed from the 2026-11-06 assessment (bug refs 1 to 57) are `src:jon`; any other bug with no source tag is `src:user`, because agent filing paths always set their source tag at creation. An existing source tag stands. Never guess beyond that rule.
 
 ## Step 1: Preflight and parse arguments

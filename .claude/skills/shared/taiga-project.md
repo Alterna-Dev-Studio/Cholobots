@@ -17,7 +17,8 @@ status, type, severity, priority or tag in Taiga, update this file (and the targ
 | Product owner, upstream repo owner | Heaven Handley (user id 22; full name in Taiga is spelled `Heavan Handly`) |
 | Milestones (sprints) | in use since 2026-12-01; names and dates live in Taiga |
 
-Every MCP call passes `project=39`. Every REST script defaults to project 39.
+Every project-scoped MCP call passes `project=39`. The session tools take no project.
+Taiga REST scripts default to project 39.
 
 **Assignees resolve by full name.** The workflow server matches the `username` / `assignee`
 argument against member full names or emails, not Taiga usernames. Always write
@@ -107,6 +108,7 @@ read-modify-write. `get_issue` / `get_story` return tags as `[name, color]` pair
 | `llm-analyzed` | `analyze-story`, `analyze-bug` | Analysis and implementation plan are on the item |
 | `escalation-needed` | any orchestrator or the overseer on escalation | Automation gave up; Jon owns the next step |
 | `epic-candidate` | `analyze-story`, `fully-analyze-stories` | Story is too large for one PR and should become an epic |
+| `pm-requested` | `product-planning` | A PM requested this story or issue. Its feedback comments track the ask count (see PM feedback below). |
 | `mark-done-on-merge` | `analyze-story` (single-PR stories) | Post-merge sync marks the story Done / issue Closed |
 | `close-tasks-on-merge` | `analyze-story` | Post-merge sync closes the story's open tasks |
 | `pre-existing-failure` | `test-failure-triage` | Test failure verified on the base branch |
@@ -132,7 +134,9 @@ spelling) and the other topic tags below are kept alongside the surface tag; "dr
 surface tag" applies only to `product`, `devx`, `pipeline` and `ci`.
 
 **Source** (exactly one per bug): `src:user`, `src:monitor`, `src:manual-test`, `src:pr-review`,
-`src:agent`, `src:jon`. The default when none is set is in `docs/bug-triage.md` ("Fields and tags").
+`src:agent`, `src:jon`, `src:pm`. The default when none is set is in `docs/bug-triage.md` ("Fields and tags").
+`src:pm` means `product-planning` filed the story or issue from a PM's wiki page. On an existing
+match, preserve the original source and add only `pm-requested`.
 
 **Per-bot tags** (one or more on a `product` bug): `metichebot`, `chismebot`, `guardabot`,
 `crudobot`, `obijuan`, `vueltabot`, `mobile`.
@@ -146,6 +150,7 @@ surface tag" applies only to `product`, `devx`, `pipeline` and `ci`.
 Work items (epics, stories, issues, milestones) are not listed here: Taiga is the source of truth
 for work planning, and skills resolve refs at runtime. The human view of epic order, phases and
 dependencies is the wiki page `roadmap`; `home` indexes every wiki page.
+Link to pages with `https://backlog.growthgarage.org/project/cholo-bots/wiki/<slug>`.
 
 Wiki slugs that skills look up by name:
 
@@ -155,6 +160,21 @@ Wiki slugs that skills look up by name:
 | `roadmap` | human roadmap: phases, epic order, dependencies, definition of done |
 | `cross-project-execution-order` | machine-maintained dependency page (sections `## Dependency Diagram` and `## Cross-project dependency register`) that `roadmap-wiki-update` appends to and the overseer reads; this repo writes only `cholobots#N` nodes, refs in other namespaces are recorded as unknown and never looked up |
 | `spike-<ref>-<goal>` | a research spike's deliverable, written by `research-spike` |
+| `product-planning-<source-slug>-<YYYY-MM-DD>` | PM report dated in `America/Chicago`. Append `-2`, `-3`, etc. if the slug is taken. |
+
+## PM feedback
+
+For `product-planning`, call `login(credentials_file=<path>)` and verify the returned session
+with `get_current_user(session_id=<id>)`. Stop if login fails or the user is `slave1-codex`.
+Pass the PM's `session_id` on every MCP write, including comments and the report page.
+Reads and the versioned `taiga-wiki.sh` patches to `home` and the source page use the agent account.
+
+Each confirmed match gets a comment starting with
+`PM feedback from wiki:<slug> (<PM name>, <date>)` using the source slug and Chicago date.
+Count distinct (Taiga author username, source slug) pairs across these comments. Report and
+exclude markers by `slave1-codex`. Add one for the original request if the item has `src:pm`.
+Skip a repeat comment by the same PM for the same slug. Epics receive comments and a report
+ranking only, since the workflow tools cannot write epic tags.
 
 ## Access route 1: MCP tools (`taiga-py`, workflow server)
 
@@ -163,6 +183,8 @@ member names itself.
 
 | Purpose | Tool |
 |---|---|
+| Start a PM session | `login(credentials_file=<path>)` returns a `session_id` |
+| Verify the PM identity | `get_current_user(session_id=<id>)` |
 | Read a story | `get_story(project=39, ref=N)` |
 | Update a story | `update_story(project=39, ref=N, status="<name>", tags=[...], description=..., epic=<epic ref>)` |
 | Status-only change | `set_story_status(project=39, ref=N, status="<name>")` / `set_task_status(...)` |
@@ -178,7 +200,7 @@ member names itself.
 | Backlog listing | `browse_backlog(project=39, status=, epic=, tags=, assignee=)` |
 | Sprints | `get_sprint_board(project=39, sprint=)`, `move_to_sprint(project=39, story_refs=[...], sprint=)`, `plan_sprint` |
 | Wiki | `get_wiki(project=39, slug=)`, `upsert_wiki(project=39, slug=, content=)` |
-| Comment | `add_comment(project=39, ref=N, text=, entity_type="story"\|"issue"\|"task")` |
+| Comment | `add_comment(project=39, ref=N, text=, entity_type="story"\|"issue"\|"task"\|"epic")` |
 
 Mapping from the full-server tool names some older skill text uses:
 
@@ -205,7 +227,7 @@ scripts below resolve refs to ids themselves (`scripts/taiga-story.sh` returns t
 
 ## Access route 2: REST scripts
 
-They read `TAIGA_API_URL`, `TAIGA_USERNAME` and `TAIGA_PASSWORD` from the shell (the repo `.envrc`
+Agent scripts read `TAIGA_API_URL`, `TAIGA_USERNAME` and `TAIGA_PASSWORD` from the shell (the repo `.envrc`
 exports them through direnv from the SOPS vault). Default project is 39.
 
 | Script | Use |
@@ -214,6 +236,9 @@ exports them through direnv from the SOPS vault). Default project is 39.
 | `scripts/taiga-story.sh <ref> [39] [--issue\|--epic] [--with-tasks]` | O(1) fetch by ref; JSON with `id`, status, tags, `created_date`, `modified_date`, `version` (none of which the MCP `get_issue` returns), tasks. The second argument is always read as the project id, so write `39` whenever a flag follows (`<ref> 39 --with-tasks`) |
 | `scripts/taiga-epic.sh get <ref>` / `patch <ref> --description-file <path> [--version <n>]` | Epic description edits (dependency diagram, `## Overseer hand-off`) |
 | `scripts/taiga-comment.sh <id> "<text>" [--issue]` | Comment by internal id (take `id` from `taiga-story.sh`) |
+| `scripts/taiga_item_comments.py <ref> --type story\|issue\|epic --grep "PM feedback from wiki:" --json` | Read feedback comments and authors for the ask count |
+| `scripts/taiga_pm_credentials.py` | The PM runs this in a private terminal to verify and save their credentials for `login` |
+| `scripts/notify_dev_discord.py --message-file <path>` | Post the report summary using the shell's `DEV_DISCORD_WEBHOOK_URL`. Exit 2 means the webhook is unset. |
 | `scripts/taiga-wiki.sh get\|patch <slug\|page-id> ...` | Wiki page body via a file; a slug resolves in project 39 |
 | `scripts/taiga_select_issues.py --purpose triage\|analyze\|fix\|sprint ...` | Bug selection (`.claude/skills/shared/bug-sweep-options.md`) |
 | `scripts/taiga_audit.py` | Backlog consistency audit |

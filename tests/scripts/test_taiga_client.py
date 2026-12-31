@@ -65,6 +65,20 @@ def make_client(monkeypatch, responses):
 
 
 class TestCredentialsStayOffArgv:
+    @pytest.mark.parametrize("body", ["null", '{"auth_token": ["invalid"]}', '{"auth_token": ""}'])
+    def test_invalid_auth_response_fails_cleanly(self, monkeypatch, body):
+        monkeypatch.setattr(subprocess, "run", FakeCurl([(200, body)]))
+        with pytest.raises(TaigaError, match="auth_token"):
+            TaigaClient("https://taiga.example", "user", "secret")
+
+    def test_requests_ignore_curlrc_and_time_out(self, monkeypatch):
+        client, fake = make_client(monkeypatch, [(200, "{}")])
+        client.get("/api/v1/users/me")
+        for call in fake.calls:
+            cmd = call["cmd"]
+            assert cmd[:2] == ["curl", "-q"]
+            assert cmd[cmd.index("--max-time") + 1] == "30"
+
     def test_password_and_token_never_appear_in_curl_argv(self, monkeypatch):
         client, fake = make_client(monkeypatch, [(200, "[]")])
         client.get("/api/v1/issues")

@@ -14,7 +14,7 @@ from taiga_client import TaigaClient, TaigaError  # noqa: E402
 
 # Tag spellings defined by docs/bug-triage.md; every other value is resolved live from Taiga.
 SURFACE_TAGS = ("product", "devx", "pipeline", "ci")
-SOURCE_TAGS = ("src:user", "src:monitor", "src:manual-test", "src:pr-review", "src:agent", "src:jon")
+SOURCE_TAGS = ("src:user", "src:monitor", "src:manual-test", "src:pr-review", "src:agent", "src:jon", "src:pm")
 URGENT_PRIORITY_NAME = "Urgent"
 NOT_FOUND_REASON = "not found among fetched issues"
 
