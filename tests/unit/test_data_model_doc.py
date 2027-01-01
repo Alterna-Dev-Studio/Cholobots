@@ -52,21 +52,44 @@ def migrations_sql():
 
 
 def foreign_key_pairs(sql):
-    """Unordered (child, parent) table pairs for every foreign key in the migrations."""
-    pairs = {frozenset(m.groups()) for m in _BASELINE_FK.finditer(sql)}
-    for statement in _ALTER_STATEMENT.finditer(sql):
+    """Unordered active (child, parent) pairs, accounting for retirement order."""
+    clean, retirements = csc._schema_events(sql)
+    events: list[tuple[int, frozenset[str] | set[str]]] = [
+        (m.start(), frozenset(m.groups())) for m in _BASELINE_FK.finditer(clean)
+    ]
+    for statement in _ALTER_STATEMENT.finditer(clean):
         for ref in _INLINE_REFERENCE.finditer(statement.group(2)):
-            pairs.add(frozenset((statement.group(1), ref.group(1))))
-    return pairs
+            events.append((statement.start(), frozenset((statement.group(1), ref.group(1)))))
+    events += [(offset, set(names)) for offset, names in retirements]
+    pairs: set[frozenset[str]] = set()
+    for _, event in sorted(events, key=lambda event: event[0]):
+        if isinstance(event, set):
+            pairs = {pair for pair in pairs if not pair.intersection(event)}
+        else:
+            pairs.add(event)
+    active = csc.schema_objects(sql)
+    return {pair for pair in pairs if all(name in active for name in pair)}
 
 
 def foreign_key_columns(sql):
-    """{(child table, FK column): parent table} for every single-column foreign key."""
-    fks = {(child, column): parent for child, column, parent in _BASELINE_FK_COLUMN.findall(sql)}
-    for statement in _ALTER_STATEMENT.finditer(sql):
+    """{(child table, FK column): parent table} for active single-column FKs."""
+    clean, retirements = csc._schema_events(sql)
+    events: list[tuple[int, tuple[str, str, str] | set[str]]] = [
+        (m.start(), (m.group(1), m.group(2), m.group(3))) for m in _BASELINE_FK_COLUMN.finditer(clean)
+    ]
+    for statement in _ALTER_STATEMENT.finditer(clean):
         for column, parent in _ADDED_FK_COLUMN.findall(statement.group(2)):
-            fks[(statement.group(1), column)] = parent
-    return fks
+            events.append((statement.start(), (statement.group(1), column, parent)))
+    events += [(offset, set(names)) for offset, names in retirements]
+    fks: dict[tuple[str, str], str] = {}
+    for _, event in sorted(events, key=lambda event: event[0]):
+        if isinstance(event, set):
+            fks = {key: parent for key, parent in fks.items() if key[0] not in event and parent not in event}
+        else:
+            child, column, parent = event
+            fks[(child, column)] = parent
+    active = csc.schema_objects(sql)
+    return {key: parent for key, parent in fks.items() if key[0] in active and parent in active}
 
 
 def not_null_columns(sql):
@@ -131,7 +154,8 @@ def read_doc():
 
 def test_parsers_find_the_foreign_keys_and_objects():
     objects = csc.schema_objects(migrations_sql())
-    assert len(foreign_key_pairs(migrations_sql())) >= 38
+    history = migrations_sql().split("DO $retire_tables$", 1)[0]
+    assert len(foreign_key_pairs(history)) >= 38
     assert "chisme_contacts" in objects
     assert objects["chisme_dashboard_contacts"]["kind"] == "view"
 
@@ -240,3 +264,38 @@ def test_doc_has_the_identity_and_clock_sections():
     ):
         assert heading in doc
 
+
+
+def test_foreign_key_parsers_filter_retired_relations():
+    baseline = '''CREATE TABLE public.child (id int);
+CREATE TABLE public.parent (id int);
+CREATE TABLE public.other (id int);
+ALTER TABLE ONLY "public"."child" ADD CONSTRAINT "child_parent_fkey" FOREIGN KEY ("parent_id") REFERENCES "public"."parent" ("id");
+ALTER TABLE ONLY "public"."other" ADD CONSTRAINT "other_parent_fkey" FOREIGN KEY ("parent_id") REFERENCES "public"."parent" ("id");
+'''
+    retired = '''DO $retire_tables$
+BEGIN
+FOREACH table_name IN ARRAY ARRAY['child'] LOOP NULL; END LOOP;
+EXECUTE 'DROP TABLE ' || array_to_string(drop_names, ', ') || ' RESTRICT';
+END
+$retire_tables$;
+'''
+    assert len(foreign_key_pairs(baseline)) == 2
+    assert foreign_key_pairs(baseline + retired) == {frozenset(('other', 'parent'))}
+    assert foreign_key_columns(baseline + retired) == {('other', 'parent_id'): 'parent'}
+
+
+def test_recreated_table_does_not_restore_historical_fk():
+    sql = """CREATE TABLE public.child (id int);
+CREATE TABLE public.parent (id int);
+ALTER TABLE ONLY "public"."child" ADD CONSTRAINT "fk" FOREIGN KEY ("parent_id") REFERENCES "public"."parent" ("id");
+DO $retire_tables$
+BEGIN
+FOREACH table_name IN ARRAY ARRAY['child'] LOOP NULL; END LOOP;
+EXECUTE 'DROP TABLE ' || array_to_string(drop_names, ', ') || ' RESTRICT';
+END
+$retire_tables$;
+CREATE TABLE public.child (id int);
+"""
+    assert not foreign_key_pairs(sql)
+    assert not foreign_key_columns(sql)

@@ -109,3 +109,64 @@ def test_missing_dashboard_dir_is_reported(tmp_path):
     )
     assert result.returncode == 2
     assert "nope" in result.stderr
+
+
+def retirement(*names):
+    literals = ', '.join(f"'{name}'" for name in names)
+    return f"""DO $retire_tables$
+DECLARE table_name text;
+BEGIN
+    FOREACH table_name IN ARRAY ARRAY[{literals}] LOOP
+        NULL;
+    END LOOP;
+    EXECUTE 'DROP TABLE ' || array_to_string(drop_names, ', ') || ' RESTRICT';
+END
+$retire_tables$;
+"""
+
+
+def test_retired_table_is_missing(tmp_path):
+    sql = (FIXTURES / 'migrations' / '20260101000000_baseline.sql').read_text()
+    sql += retirement('alpha', 'orphan')
+    objects = csc.schema_objects(sql)
+    assert 'alpha' not in objects and 'orphan' not in objects
+    assert objects['beta']['rls'] and objects['dash_view']['kind'] == 'view'
+    (tmp_path / '20260101000000_all.sql').write_text(sql)
+    result = run_cli(*fixture_args(tmp_path))
+    assert result.returncode == 1
+    assert 'MISSING alpha' in result.stdout
+
+
+def test_recreated_table_is_present():
+    sql = '''CREATE TABLE public.alpha (id int);
+ALTER TABLE public.alpha ENABLE ROW LEVEL SECURITY;
+CREATE POLICY p ON public.alpha USING (true);
+''' + retirement('alpha') + '''CREATE TABLE public.alpha (id int);
+CREATE TABLE public.beta (id int);
+'''
+    assert csc.schema_objects(sql)['alpha'] == {'kind': 'table', 'rls': False, 'policies': 0}
+
+
+def test_unrelated_bodies_and_comments_are_ignored():
+    sql = '''CREATE TABLE public.alpha (id int);
+-- DO $retire_tables$ junk
+DO $other$
+BEGIN
+  RAISE NOTICE 'DO $retire_tables$';
+END
+$other$;
+'''
+    assert 'alpha' in csc.schema_objects(sql)
+
+
+def test_malformed_retirement_fails():
+    import pytest
+    for body in (
+        "BEGIN NULL; END",
+        "BEGIN FOREACH table_name IN ARRAY ARRAY[variable] LOOP NULL; END LOOP; "
+        "EXECUTE 'DROP TABLE x RESTRICT'; END",
+        "BEGIN FOREACH table_name IN ARRAY ARRAY['alpha'] LOOP NULL; END LOOP; "
+        "-- EXECUTE 'DROP TABLE x RESTRICT';\nEND",
+    ):
+        with pytest.raises(ValueError, match='retire_tables'):
+            csc.schema_objects(f"DO $retire_tables$ {body} $retire_tables$;")

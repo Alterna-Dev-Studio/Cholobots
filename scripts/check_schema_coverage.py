@@ -77,25 +77,77 @@ class SchemaObject(TypedDict):
     policies: int
 
 
+# Strip comments and dollar-quoted bodies before scanning DDL; retain only the
+# named retirement DO block. This avoids interpreting examples and function SQL.
+_SQL_TOKEN = re.compile(
+    r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|\$([A-Za-z_][A-Za-z0-9_]*|)\$",
+    re.S,
+)
+_RETIRE_LIST = re.compile(
+    r"\bFOREACH\s+table_name\s+IN\s+ARRAY\s+ARRAY\s*\[(.*?)\]\s+LOOP\b", re.I | re.S
+)
+_RETIRE_NAMES = re.compile(r"\s*'[a-z_][a-z0-9_]*'\s*(?:,\s*'[a-z_][a-z0-9_]*'\s*)*", re.I)
+
+
+def _schema_events(sql):
+    """Return top-level SQL and validated named retirement events with offsets."""
+    chunks = list(sql)
+    retirements = []
+    pos = 0
+    while match := _SQL_TOKEN.search(sql, pos):
+        token = match.group()
+        if token.startswith(("--", "/*")):
+            chunks[match.start():match.end()] = " " * len(token)
+            pos = match.end()
+        elif token.startswith("'"):
+            chunks[match.start():match.end()] = " " * len(token)
+            pos = match.end()
+        else:
+            delimiter = token
+            close = sql.find(delimiter, match.end())
+            if close < 0:
+                raise ValueError(f"unterminated dollar quote {delimiter}")
+            end = close + len(delimiter)
+            if delimiter.lower() == "$retire_tables$" and re.search(r"\bDO\s*$", "".join(chunks[:match.start()]), re.I):
+                body = sql[match.end():close]
+                body = _SQL_TOKEN.sub(
+                    lambda m: " " * len(m.group()) if m.group().startswith(("--", "/*")) else m.group(),
+                    body,
+                )
+                lists = list(_RETIRE_LIST.finditer(body))
+                if (len(lists) != 1 or not _RETIRE_NAMES.fullmatch(lists[0].group(1))
+                        or not re.search(r"\bEXECUTE\b[^;]*\bDROP\s+TABLE\b[^;]*\bRESTRICT\b", body, re.I | re.S)):
+                    raise ValueError("malformed retire_tables block")
+                names = re.findall(r"'([a-z_][a-z0-9_]*)'", lists[0].group(1), re.I)
+                retirements.append((match.start(), names))
+            chunks[match.start():end] = " " * (end - match.start())
+            pos = end
+    return "".join(chunks), retirements
+
+
 def schema_objects(sql):
-    """Map each public table/view defined in `sql` to its kind, RLS state and policy count."""
+    """Map effective public tables/views to their kind, RLS state and policy count."""
+    clean, retirements = _schema_events(sql)
+    events = [(m.start(), "table", m) for m in _CREATE_TABLE.finditer(clean)]
+    events += [(m.start(), "view", m) for m in _CREATE_VIEW.finditer(clean)]
+    events += [(m.start(), "rls", m) for m in _ENABLE_RLS.finditer(clean)]
+    events += [(m.start(), "policy", m) for m in _CREATE_POLICY.finditer(clean)]
+    events += [(offset, "retire", names) for offset, names in retirements]
     objects: dict[str, SchemaObject] = {}
-    for match in _CREATE_TABLE.finditer(sql):
-        name = _public_name(match, 1)
-        if name:
-            objects.setdefault(name, {"kind": "table", "rls": False, "policies": 0})
-    for match in _CREATE_VIEW.finditer(sql):
-        name = _public_name(match, 2)
-        if name:
-            kind = "materialized_view" if match.group(1) else "view"
+    for _, action, item in sorted(events, key=lambda event: event[0]):
+        if action == "retire":
+            for name in item:
+                objects.pop(name, None)
+            continue
+        name = _public_name(item, 2 if action == "view" else 1)
+        if not name:
+            continue
+        if action in ("table", "view"):
+            kind = ("materialized_view" if item.group(1) else "view") if action == "view" else "table"
             objects.setdefault(name, {"kind": kind, "rls": False, "policies": 0})
-    for match in _ENABLE_RLS.finditer(sql):
-        name = _public_name(match, 1)
-        if name in objects:
+        elif name in objects and action == "rls":
             objects[name]["rls"] = True
-    for match in _CREATE_POLICY.finditer(sql):
-        name = _public_name(match, 1)
-        if name in objects:
+        elif name in objects and action == "policy":
             objects[name]["policies"] += 1
     return objects
 

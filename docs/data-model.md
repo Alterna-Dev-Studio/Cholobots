@@ -316,7 +316,7 @@ erDiagram
 
 ## Unreferenced by bots and dashboards (#196)
 
-No bot module and no dashboard names these tables. They are kept until #196 and #337 decide what to do with them. The `cholo_*` tables are the manual-driven build tracker, `vuelta_transport_*` an unused delivery-bid design, and `guard_job_*` an older receipt design.
+No bot module or dashboard names these remaining tables. #196 and #337 track their disposition; `vuelta_transport_*` is an unused delivery-bid design. Twelve formerly unreferenced tables, including the `cholo_*` build tracker and older `guard_job_*` receipt design, are retired by the reconciliation migration. Private archive recoverability and external consumer checks remain open in #594.
 
 ```mermaid
 erDiagram
@@ -335,38 +335,13 @@ erDiagram
         bigint id PK
         bigint contact_id "bigint, contacts are uuid"
     }
-    chisme_load_events {
-        uuid id PK
-        uuid contact_id "uuid, no FK"
-    }
     cholobots_visitors {
         bigint id PK
         text name
     }
-    crudobot_jobs {
-        uuid id PK
-        text quest_id "text, no FK"
-        text project_slug
-    }
-    guard_job_transactions {
-        uuid id PK
-        text project_name "job name text"
-    }
-    guard_job_items {
-        uuid id PK
-        uuid transaction_id FK
-    }
-    metiche_goals {
-        uuid id PK
-        text user_id
-    }
     metiche_time_sessions {
         uuid id PK
         text person
-    }
-    metiche_weekly_plans {
-        uuid id PK
-        text user_id
     }
     vuelta_transport_jobs {
         bigint id PK
@@ -382,49 +357,12 @@ erDiagram
         bigint id PK
         text customer_name "text"
     }
-    cholo_build_templates {
-        uuid id PK
-        text template_key
-    }
-    cholo_build_steps {
-        uuid id PK
-        uuid template_id FK
-    }
-    cholo_job_builds {
-        uuid id PK
-        uuid template_id FK
-        text project_id "text, no FK"
-    }
-    cholo_job_equipment {
-        uuid id PK
-        uuid job_id FK
-    }
-    cholo_job_observations {
-        uuid id PK
-        uuid job_id FK
-    }
-    cholo_job_steps {
-        uuid id PK
-        uuid job_id FK
-        uuid template_step_id FK
-    }
     chisme_interactions }o..o| chisme_contacts : "contact_id bigint, contacts are uuid"
-    chisme_load_events }o..o| chisme_contacts : "contact_id uuid, no FK"
     zz_archive_chisme_communication_queue }o..o| chisme_contacts : "contact_id bigint, contacts are uuid"
-    crudobot_jobs }o..o| obijuan_quests : "quest_id text, no FK"
-    guard_job_transactions }o..o| crudo_projects : "project_name text"
-    guard_job_items }o--|| guard_job_transactions : "transaction_id"
     vuelta_transport_jobs }o--|| vuelta_items : "item_id"
     vuelta_transport_jobs }o--|| vuelta_transactions : "transaction_id"
     vuelta_transport_jobs }o--o| vuelta_transport_bids : "selected_bid_id"
     vuelta_transport_bids }o--|| vuelta_transport_jobs : "transport_job_id"
-    cholo_build_steps }o--|| cholo_build_templates : "template_id"
-    cholo_job_builds }o--o| cholo_build_templates : "template_id"
-    cholo_job_builds }o..o| crudo_projects : "project_id text, no FK"
-    cholo_job_equipment }o--|| cholo_job_builds : "job_id"
-    cholo_job_observations }o--|| cholo_job_builds : "job_id"
-    cholo_job_steps }o--|| cholo_job_builds : "job_id"
-    cholo_job_steps }o--o| cholo_build_steps : "template_step_id"
 ```
 
 ## Stores and who uses them

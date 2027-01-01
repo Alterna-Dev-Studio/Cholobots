@@ -189,9 +189,6 @@ union all
 select 'chisme_opportunities.status=' || coalesce(status, '(null)'), count(*), null::text
 from chisme_opportunities group by status
 union all
-select 'cholo_job_steps.status=' || coalesce(status, '(null)'), count(*), null::text
-from cholo_job_steps group by status
-union all
 select 'cholobots_visitors.status=' || coalesce(status, '(null)'), count(*), null::text
 from cholobots_visitors group by status
 union all
@@ -200,9 +197,6 @@ from crudo_project_tasks group by status
 union all
 select 'crudo_projects.status=' || coalesce(status, '(null)'), count(*), null::text
 from crudo_projects group by status
-union all
-select 'crudobot_jobs.status=' || coalesce(status, '(null)'), count(*), null::text
-from crudobot_jobs group by status
 union all
 select 'metiche_important_items.status=' || coalesce(status, '(null)'), count(*), null::text
 from metiche_important_items group by status
@@ -278,24 +272,12 @@ where g.item_id !~ '^[0-9]+$'
 -- Row count of each table no bot or dashboard names.
 select 'chisme_contacts_zero_value_backup' as check_name, count(*) as n, null::text as sample from chisme_contacts_zero_value_backup
 union all select 'chisme_interactions', count(*), null::text from chisme_interactions
-union all select 'chisme_load_events', count(*), null::text from chisme_load_events
-union all select 'cholo_build_steps', count(*), null::text from cholo_build_steps
-union all select 'cholo_build_templates', count(*), null::text from cholo_build_templates
-union all select 'cholo_job_builds', count(*), null::text from cholo_job_builds
-union all select 'cholo_job_equipment', count(*), null::text from cholo_job_equipment
-union all select 'cholo_job_observations', count(*), null::text from cholo_job_observations
-union all select 'cholo_job_steps', count(*), null::text from cholo_job_steps
 union all select 'cholobots_visitors', count(*), null::text from cholobots_visitors
 union all select 'companies', count(*), null::text from companies
 union all select 'company_members', count(*), null::text from company_members
 union all select 'crudo_project_materials', count(*), null::text from crudo_project_materials
-union all select 'crudobot_jobs', count(*), null::text from crudobot_jobs
-union all select 'guard_job_items', count(*), null::text from guard_job_items
-union all select 'guard_job_transactions', count(*), null::text from guard_job_transactions
 union all select 'hcp_customer_export', count(*), null::text from hcp_customer_export
-union all select 'metiche_goals', count(*), null::text from metiche_goals
 union all select 'metiche_time_sessions', count(*), null::text from metiche_time_sessions
-union all select 'metiche_weekly_plans', count(*), null::text from metiche_weekly_plans
 union all select 'vuelta_transport_bids', count(*), null::text from vuelta_transport_bids
 union all select 'vuelta_transport_jobs', count(*), null::text from vuelta_transport_jobs
 union all select 'wtp_estimate_events', count(*), null::text from wtp_estimate_events
