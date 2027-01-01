@@ -56,7 +56,8 @@ assert_absent() {
     fi
 }
 
-# Default provider is Claude.
+# Default provider is Claude. Codex settings should never affect it.
+export CHOLOBOTS_CONTAINER_CODEX_MODEL='invalid model'
 "$SCRIPT" "$CLONE" sample 'bug 42' --log "$FIXTURE/claude.log"
 assert_contains "$FAKE_DOCKER_ARGS" 'claude --dangerously-skip-permissions -p - --output-format stream-json --verbose'
 assert_contains "$FAKE_DOCKER_ARGS" '.venv/bin'
@@ -64,6 +65,9 @@ assert_absent "$FAKE_DOCKER_ARGS" 'trust_level'
 assert_contains "$FAKE_DOCKER_STDIN" 'Body: bug 42'
 assert_absent "$FAKE_DOCKER_STDIN" 'name: sample'
 assert_contains "$FAKE_DOCKER_ARGS" "/workspaces/$(basename "$CLONE")"
+
+assert_absent "$FAKE_DOCKER_STDIN" 'codex-guide'
+unset CHOLOBOTS_CONTAINER_CODEX_MODEL
 
 # A worktree's workspace is the container mount whose source is the checkout path.
 REAL_CLONE="$(cd "$CLONE" && pwd -P)"
@@ -84,14 +88,24 @@ assert_contains "$FAKE_DOCKER_STDIN" 'Follow these skill instructions with these
 assert_contains "$FAKE_DOCKER_STDIN" 'Body: bug 43 --mark-done-on-merge'
 assert_absent "$FAKE_DOCKER_STDIN" 'name: sample'
 assert_contains "$FIXTURE/codex.log" 'fake.event'
-if [ "$(head -n 1 "$FAKE_DOCKER_STDIN")" != 'Follow these skill instructions with these arguments: bug 43 --mark-done-on-merge' ] \
-    || [ -n "$(sed -n 2p "$FAKE_DOCKER_STDIN")" ]; then
-    echo 'FAIL: codex prompt must start with the instruction line then a blank line' >&2
+assert_contains "$FAKE_DOCKER_ARGS" '-m gpt-5.6-luna '
+assert_contains "$FAKE_DOCKER_STDIN" 'run_in_background: false, spawn the subagent and wait'
+if [[ $(head -n 1 "$FAKE_DOCKER_STDIN") != "Read CLAUDE.md and .claude/codex-guide.md first."* ]]; then
+    echo 'FAIL: missing Codex guide before skill instructions' >&2
     exit 1
 fi
 
+CHOLOBOTS_CONTAINER_CODEX_MODEL=example/model-v2 "$SCRIPT" "$CLONE" sample 44 --provider codex --log "$FIXTURE/override.log"
+assert_contains "$FAKE_DOCKER_ARGS" '-m example/model-v2 '
+assert_absent "$FAKE_DOCKER_ARGS" 'gpt-5.6-luna'
+
 # Dry run launches nothing.
 rm "$FAKE_DOCKER_ARGS" "$FAKE_DOCKER_STDIN"
+if CHOLOBOTS_CONTAINER_CODEX_MODEL='model; echo bad' "$SCRIPT" "$CLONE" sample 44 --provider codex > "$FIXTURE/invalid-model" 2>&1; then
+    echo 'FAIL: unsafe model was accepted' >&2
+    exit 1
+fi
+assert_contains "$FIXTURE/invalid-model" 'invalid CHOLOBOTS_CONTAINER_CODEX_MODEL'
 "$SCRIPT" "$CLONE" sample 44 --provider codex --dry-run > "$FIXTURE/dry-run"
 assert_contains "$FIXTURE/dry-run" '--dangerously-bypass-approvals-and-sandbox --json -'
 assert_contains "$FIXTURE/dry-run" "projects={\"/workspaces/$(basename "$CLONE")\"={trust_level=\"trusted\"}}"

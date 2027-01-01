@@ -29,6 +29,24 @@ codex exec '$delegate-probe /tmp/codex-probe-wt n539'
 
 Expect `VERIFIED <hash>`, the file `/tmp/codex-probe-wt/codex-probe-n539.txt` and no change in this checkout (`git status`).
 
+### Container regression check for #591
+
+With a fresh, running `launch.sh` clone in `$clone`, run from the host checkout.
+Leave `CHOLOBOTS_CONTAINER_CODEX_MODEL` unset to exercise the launcher default.
+
+```bash
+mkdir -p "$clone/.claude/skills/delegate-probe"
+cp tests/scripts/fixtures/codex/delegate-probe/SKILL.md "$clone/.claude/skills/delegate-probe/"
+scripts/devcontainer/exec.sh "$clone" 'git worktree add --detach /tmp/pilot591 HEAD'
+scripts/devcontainer/exec-skill.sh "$clone" delegate-probe '/tmp/pilot591 n591' --provider codex --log "$clone/.git/probe.log"
+scripts/devcontainer/exec.sh "$clone" 'git -C /tmp/pilot591 status --short && sha256sum /tmp/pilot591/codex-probe-n591.txt'
+printf 'nonce=n591\n' | sha256sum
+```
+
+Check the log for a completed spawn and wait followed by `VERIFIED` with the
+same hash as both commands. Only the nonce file should appear in the scratch
+worktree. Tear down the disposable clone with `scripts/devcontainer/teardown.sh "$clone"`.
+
 ## Steps 5 and 6: gates
 
 `overseer/routing.md` looks a bare ref up in Taiga (`get_story`, then `get_issue`, then `get_epic_overview`) before it reads a state file, so the fixture's ref 999539, which does not exist, never reaches the gate on its own. Use one of these:

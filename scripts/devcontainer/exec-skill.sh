@@ -97,7 +97,9 @@ fi
 
 SKILL_TEXT="${SKILL_TEXT//\$ARGUMENTS/$ARGUMENTS}"
 if [ "$PROVIDER" = codex ]; then
-    SKILL_TEXT="Follow these skill instructions with these arguments: $ARGUMENTS"$'\n\n'"$SKILL_TEXT"
+    # Apply the repo's tool mappings before the Claude-specific skill instructions.
+    BOOTSTRAP="Read CLAUDE.md and .claude/codex-guide.md first. Apply the guide throughout, including in delegated work. For run_in_background: false, spawn the subagent and wait for it before continuing. Preserve all approval gates."
+    SKILL_TEXT="$BOOTSTRAP"$'\n\n'"Follow these skill instructions with these arguments: $ARGUMENTS"$'\n\n'"$SKILL_TEXT"
 fi
 
 # shellcheck disable=SC2016 # expands inside the container, not here
@@ -112,7 +114,13 @@ if [ "$PROVIDER" = codex ]; then
     # The container workspace is not trusted in the bind-mounted ~/.codex/config.toml, so Codex would skip the
     # repo's .codex/config.toml. Trust it for this run only: the inline-table form loads the project layer on
     # Codex 0.180.0 (the dotted `projects."<path>".trust_level` form does not) and writes nothing to disk.
-    AGENT_COMMAND="codex exec -c 'projects={\"$WORKSPACE\"={trust_level=\"trusted\"}}' --dangerously-bypass-approvals-and-sandbox --json -"
+    # The mounted host config can select a model unavailable to the pinned CLI (#571).
+    MODEL=${CHOLOBOTS_CONTAINER_CODEX_MODEL:-gpt-5.6-luna}
+    if [[ ! "$MODEL" =~ ^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$ ]]; then
+        echo "Error: invalid CHOLOBOTS_CONTAINER_CODEX_MODEL" >&2
+        exit 1
+    fi
+    AGENT_COMMAND="codex exec -c 'projects={\"$WORKSPACE\"={trust_level=\"trusted\"}}' -m $MODEL --dangerously-bypass-approvals-and-sandbox --json -"
 else
     AGENT_COMMAND="claude --dangerously-skip-permissions -p - --output-format stream-json --verbose"
 fi
@@ -129,7 +137,7 @@ if [ "$DRY_RUN" = true ]; then
     echo "Log file: $LOG_FILE"
     echo ""
     echo "Prompt (first 5 lines):"
-    printf '%s' "$SKILL_TEXT" | head -n 5
+    head -n 5 <<< "$SKILL_TEXT"
     exit 0
 fi
 
